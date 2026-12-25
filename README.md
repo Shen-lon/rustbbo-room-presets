@@ -1,10 +1,32 @@
-# Copy-Pasting for Rustbbo
+# Building Tools for Rustbbo
 
-Copy a room or a few tiles, name the save, then preview and paste the furniture and WIRED together. Saves use G-Presets JSON.
+By **-Shenlon**. Move a selection with a live preview, copy part or all of a room, or paste a saved layout with WIRED. Saves use G-Presets JSON.
 
 ## Install
 
-Version 0.9.1 uses the plugin API from [Rustbbo 1.1.7](https://github.com/michyaraque/rustbbo/commit/15526b93e9202a13b0f01126b284fc34ca297044). Put `room-presets-ghost-test.plugin` in the client's `plugins` folder, replacing the older plugin. Reopen Rustbbo and enable **Copy-Pasting** under **Installed** after reviewing its permissions. The original filename and plugin ID keep existing saves and settings available.
+Version 1.0.0 uses the plugin API from [Rustbbo 1.1.7](https://github.com/michyaraque/rustbbo/commit/15526b93e9202a13b0f01126b284fc34ca297044). Close Rustbbo, place `building-tools.plugin` in its `plugins` folder, and enable **Building Tools** under **Installed** after reviewing its permissions. Type `:build` to open it.
+
+### Upgrading from Copy-Pasting
+
+Close Rustbbo first. Move only `room-presets-ghost-test.plugin` out of the plugins folder so the two plugins won't compete for commands. Keep your original data and settings. Rustbbo uses the filename to find them.
+
+- Put the new plugin and the optional `Copy-existing-saves.ps1` in that same plugins folder and run the script there once. It copies JSON saves and settings, skips existing files and leaves originals untouched.
+- To do it manually, copy the JSON files in `room-presets-ghost-test.data` to `building-tools.data` and copy `room-presets-ghost-test.settings.json` as `building-tools.settings.json`. Keep any newer files.
+- Reopen Rustbbo and check **Paste** for your saves. The BC catalog cache rebuilds on demand.
+
+## Move
+
+1. Type `:move` in a room you can edit. **Items** toggles single pieces, **Stack** toggles all furniture anchored on a tile, and **Area** takes two opposite corners. Combine selections up to 200 floor items.
+2. Select **Adjust position**. Drag the X or Y slider, tap the arrows beside it for one-tile steps, or click a destination. **Pick destination** follows the pointer until the next click. The group pivots around the selected tile nearest the back of the room.
+3. For an axis in the room, click a coloured arrow to grab it, point to preview, then click to lock it. Orange is X, green is Y and blue is Z. Rustbbo 1.1.7 sends plugins room clicks and hover positions. Continuous press-and-drag is available in the panel.
+4. Check the preview. Translucent copies show where the move will land. Other people still see the originals. Red items stay in their original positions and are excluded from the move.
+5. Press **Move here** and confirm. The plugin moves one existing room ID at a time, waiting for confirmation before continuing. This preserves the IDs used by WIRED. Moving real furniture can activate room logic.
+
+**Natural stacking** uses room heights, blocked-tile flags and rotated footprints. Enable the plugin before entering for the best predictions. Furniture shapes help estimate the next height as a stack moves. Dynamic states and hotel rules can still change the result. Without a stacker, **Flatten** keeps the first reachable landing height and marks pieces that would land at a different height red.
+
+**Use stacker** selects a suitable existing stack tile you own or a club tile in your own room. **Pick stack tile** lets you change it. Keep the helper outside the group and destination. The plugin returns it after moving. Z adjusts the original heights as a group, with 0.10 steps on the side buttons. **Flatten** sets every piece to the lowest selected height plus Z. You can preview before selecting a helper.
+
+**Escape** or `:abortmove` cancels a preview. Switching tabs clears the preview too. Closing the window clears it after a short delay. Once confirmed, **Stop moving** finishes the current request and returns the stacker. Closing the window alone does not stop a confirmed move. If an item changes, fails to arrive or lands at an unexpected height, the plugin stops the remaining moves. Completed moves stay in place. Check the room and helper if interrupted.
 
 ## Copy
 
@@ -33,9 +55,9 @@ Select **Paste the preset anyway** to preview just the available pieces. Check t
 
 ### Files and outside links
 
-The save list shows JSON files in `plugins/room-presets-ghost-test.data/`. The client reads this folder on startup. Reopen Rustbbo after adding files in Explorer, or use **From clipboard**. Rustbbo accepts plain filenames of up to 60 characters using letters without accents, digits, dots, underscores and dashes. Plugin storage allows 200 files and 8 MiB total, including the BC cache.
+The save list shows JSON files in `plugins/building-tools.data/`. The client reads this folder on startup. Reopen Rustbbo after adding files in Explorer, or use **From clipboard**. Rustbbo accepts plain filenames of up to 60 characters using letters without accents, digits, dots, underscores and dashes. Plugin storage allows 200 files and 8 MiB total, including the BC cache.
 
-The optional `outside` field on a WIRED row records the room ID, original selection slots, furniture IDs and classes. The standard `items` and `secondItems` lists use only local IDs. Other G-Presets readers may ignore the extension. Copy-Pasting checks the room, ID and class before placement and checks each outside link again before saving WIRED. It leaves external furniture in place and omits its snapshot poses. Area files contain the original IDs even if you turn outside links off during paste.
+The optional `outside` field on a WIRED row records the room ID, original selection slots, furniture IDs and classes. The standard `items` and `secondItems` lists use only local IDs. Other G-Presets readers may ignore the extension. Building Tools checks the room, ID and class before placement and checks each outside link again before saving WIRED. It leaves external furniture in place and omits its snapshot poses. Area files contain the original IDs even if you turn outside links off during paste.
 
 ## Settings
 
@@ -59,7 +81,10 @@ BC matches are cached per hotel for six hours. A missing item is cached for ten 
 
 | Command | Action |
 | --- | --- |
-| `:copy` | Open Copy-Pasting |
+| `:build` | Open Building Tools |
+| `:move` | Start a move |
+| `:abortmove` | Cancel a preview or stop moving |
+| `:copy` | Open Copy |
 | `:copyall` | Save the whole room |
 | `:copyarea 4 3 8 6` | Save a rectangle between two corners |
 | `:paste` | Browse saves |
@@ -80,4 +105,4 @@ cargo clippy --locked --lib --tests -- -D warnings
 cargo plugin pack
 ```
 
-The package is written to `dist/room-presets-ghost-test.plugin`. Tests use the SDK's simulated room. The included [Rustbbo license](LICENSE-rustbbo.txt) covers the upstream material.
+The package is written to `dist/building-tools.plugin`. Tests use the SDK's simulated room. The included [Rustbbo license](LICENSE-rustbbo.txt) covers the upstream material.

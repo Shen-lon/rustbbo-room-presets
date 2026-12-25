@@ -92,6 +92,17 @@ struct Cover {
     direction: Direction,
 }
 
+impl Cover {
+    fn fits(self, size: (i32, i32), item: (i32, i32)) -> bool {
+        let (w, h) = if matches!(self.direction, Direction::East | Direction::West) {
+            (size.1, size.0)
+        } else {
+            size
+        };
+        self.anchor.x + w >= self.target.x + item.0 && self.anchor.y + h >= self.target.y + item.1
+    }
+}
+
 // Find an in-bounds, level footprint containing the desired tile. Never
 // move floor furniture to clear space. At most (2 * side - 1)^2 tile reads.
 fn covering(
@@ -101,6 +112,21 @@ fn covering(
     floor: impl FnMut(Tile) -> Option<f32>,
 ) -> Option<Cover> {
     preferred_cover(target, size, direction, (1, 1), floor, |_| true)
+}
+
+pub(crate) fn can_cover(
+    target: Tile,
+    helper: &Furni,
+    item: (i32, i32),
+    floor: impl FnMut(Tile) -> Option<f32>,
+) -> bool {
+    let Some(size) = stack_size(&helper.class.code) else {
+        return false;
+    };
+    let Some(c) = preferred_cover(target, size, helper.direction, item, floor, |_| true) else {
+        return false;
+    };
+    c.fits(size, item)
 }
 
 fn preferred_cover(
@@ -141,7 +167,12 @@ fn preferred_cover(
     // back to an occupied anchor. Only the anchor needs to be clear.
     candidates.sort_by_key(|c| c.0);
     let mut fallback = None;
-    for (_, anchor, w, l, direction) in candidates {
+    for ((partial, _), anchor, w, l, direction) in candidates {
+        // A partial tile cannot level the far end of a sofa. Prefer a
+        // complete fit even when that means using an occupied anchor.
+        if partial && fallback.is_some_and(|c: Cover| c.fits(size, item)) {
+            return fallback;
+        }
         if (anchor.x..anchor.x + w).all(|x| {
             (anchor.y..anchor.y + l).all(|y| {
                 *heights
@@ -356,7 +387,10 @@ impl Helper {
                 "Height {height:.2} is outside the stack tile range."
             ));
         }
-        let spot = if let Some(c) = self.cover.filter(|c| c.target == tile) {
+        let spot = if let Some(c) = self
+            .cover
+            .filter(|c| c.target == tile && c.fits(self.size, item))
+        {
             c
         } else {
             let floor = |t| {

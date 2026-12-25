@@ -10,6 +10,7 @@ mod import;
 mod import_tests;
 mod library;
 mod markers;
+mod mover;
 mod placement;
 mod plan;
 mod pose;
@@ -65,6 +66,8 @@ struct RoomPresets {
     #[skip]
     ghost_style: style::Style,
     #[skip]
+    mover: mover::Mover,
+    #[skip]
     importing: Option<Box<import::Import>>,
     #[skip]
     club: club::Club,
@@ -105,6 +108,9 @@ impl RoomPresets {
     }
 
     fn ready_room(&self) -> Result<RoomInfo, String> {
+        if self.mover.running() {
+            return Err("Finish moving furniture first.".into());
+        }
         if self.importing.is_some() {
             return Err("Go back before starting another copy or paste.".into());
         }
@@ -127,6 +133,7 @@ impl RoomPresets {
             return job.request_origin(tile);
         }
         self.ready_room()?;
+        self.mover.leave_tab();
         self.picker = None;
         self.changing_settings = false;
         self.library.invalidate();
@@ -211,6 +218,7 @@ impl RoomPresets {
     fn select_area(&mut self) {
         match self.ready_room() {
             Ok(info) => {
+                self.mover.leave_tab();
                 self.changing_settings = false;
                 self.status.clear();
                 self.next_tab = Some("Copy");
@@ -222,6 +230,7 @@ impl RoomPresets {
 
     fn start(&mut self, area: Option<Area>) -> Result<(), String> {
         let info = self.ready_room()?;
+        self.mover.leave_tab();
         self.changing_settings = false;
         if let Some(area) = area {
             area.validate(&info)?
@@ -402,6 +411,10 @@ impl RoomPresets {
 #[events]
 impl Events for RoomPresets {
     fn click(&mut self, click: &mut Click) {
+        if self.mover.click(&click.target, click.tile) {
+            click.cancel();
+            return;
+        }
         if self
             .importing
             .as_mut()
@@ -418,6 +431,10 @@ impl Events for RoomPresets {
     }
 
     fn double_click(&mut self, click: &mut DoubleClick) {
+        if self.mover.capturing() && !matches!(click.target, Target::Window) {
+            click.cancel();
+            return;
+        }
         if self
             .importing
             .as_mut()
@@ -435,7 +452,8 @@ impl Events for RoomPresets {
 
     fn key_pressed(&mut self, press: &mut KeyPress) {
         if press.key == Key::Escape
-            && (self.picker.take().is_some()
+            && (self.mover.escape()
+                || self.picker.take().is_some()
                 || self.importing.as_mut().is_some_and(|job| job.escape()))
         {
             press.cancel();
@@ -443,6 +461,8 @@ impl Events for RoomPresets {
     }
 
     #[packets(
+        Incoming::HeightMap,
+        Incoming::HeightMapUpdate,
         Incoming::CatalogIndex,
         Incoming::CatalogPage,
         Incoming::BuildersClubSubscriptionStatus,
@@ -461,6 +481,7 @@ impl Events for RoomPresets {
         Incoming::WiredFurniVariable
     )]
     fn packet_in(&mut self, packet: &mut PacketIn) {
+        self.mover.heights(packet);
         self.club.receive(packet);
         if let Some(job) = self.importing.as_mut() {
             job.receive(packet)
@@ -482,6 +503,7 @@ impl Events for RoomPresets {
     }
 
     fn room_left(&mut self, _left: &RoomLeft) {
+        self.mover.leave_room();
         self.library.requested = None;
         if let Some(mut job) = self.importing.take() {
             job.clear_ghosts();
@@ -494,6 +516,7 @@ impl Events for RoomPresets {
     }
 
     fn furni_removed(&mut self, removed: &FurniRemoved) {
+        self.mover.invalidate();
         if let Some(job) = self.importing.as_mut() {
             job.removed(&removed.furni)
         }
@@ -506,6 +529,7 @@ impl Events for RoomPresets {
     }
 
     fn furni_added(&mut self, added: &FurniAdded) {
+        self.mover.invalidate();
         if let Some(job) = self.importing.as_mut() {
             job.added(&added.furni)
         }
@@ -515,9 +539,14 @@ impl Events for RoomPresets {
     }
 
     fn furni_moved(&mut self, moved: &FurniMoved) {
+        self.mover.invalidate();
         if let Some(job) = self.importing.as_mut() {
             job.moved(&moved.furni)
         }
+    }
+
+    fn furni_changed(&mut self, _: &FurniChanged) {
+        self.mover.invalidate();
     }
 
     fn furni_gone(&mut self, gone: &FurniGone) {
@@ -562,6 +591,7 @@ impl RoomPresets {
 
     #[overlay]
     fn area_preview(&mut self, over: &mut Overlay) {
+        self.mover.draw(over);
         if let Some(job) = self.importing.as_mut() {
             job.draw(over)
         }
@@ -579,9 +609,36 @@ impl RoomPresets {
         Self::PANEL.open();
     }
 
-    /// Copy an area or a whole room, then paste a save.
-    #[window("Copy-Pasting", width = 374)]
+    /// Select and move furniture with a local preview.
+    #[command("move")]
+    fn move_command(&mut self) {
+        if self.importing.is_none() && self.job.is_none() && self.snapshot.is_none() {
+            self.picker = None;
+            self.changing_settings = false;
+            self.next_tab = Some("Move");
+        }
+        Self::PANEL.open();
+    }
+
+    /// Open Building Tools.
+    #[command("build")]
+    fn build_command(&mut self) {
+        Self::PANEL.open();
+    }
+
+    /// Cancel a preview or stop moving after the current item.
+    #[command("abortmove")]
+    fn abort_move(&mut self) {
+        self.mover.cancel();
+    }
+
+    /// Move, copy and paste furniture.
+    #[window("Building Tools", width = 414)]
     fn panel(&mut self, ui: &mut Ui) {
+        if self.mover.running() {
+            self.mover.view(ui);
+            return;
+        }
         if self.changing_settings {
             self.preferences(ui);
             if ui.button("Done").clicked() {
@@ -654,10 +711,12 @@ impl RoomPresets {
             ui.open_tab(tab);
         }
         ui.tab("Copy", |ui| {
+            self.mover.leave_tab();
             self.library.invalidate();
             self.copy_view(ui);
         });
         ui.tab("Paste", |ui| {
+            self.mover.leave_tab();
             self.picker = None;
             if let Some(choice) = self.library.view(ui, &self.latest, &self.last)
                 && let Err(why) = choice.and_then(|choice| self.start_paste(choice))
@@ -665,7 +724,12 @@ impl RoomPresets {
                 self.notice(why);
             }
         });
+        ui.tab("Move", |ui| {
+            self.picker = None;
+            self.mover.view(ui);
+        });
         ui.tab("Settings", |ui| {
+            self.mover.leave_tab();
             self.picker = None;
             self.library.invalidate();
             self.preferences(ui);
@@ -678,7 +742,7 @@ impl RoomPresets {
         self.import_preset(words);
     }
 
-    /// Open Copy-Pasting.
+    /// Open Building Tools.
     #[command("presets")]
     fn open_panel(&mut self) {
         Self::PANEL.open();
@@ -723,6 +787,7 @@ impl RoomPresets {
 
     #[every(Duration::from_millis(200))]
     fn advance(&mut self) {
+        self.mover.tick();
         if let Some(job) = self.importing.as_mut() {
             job.tick(&mut self.club, self.ghost_style);
             return;
