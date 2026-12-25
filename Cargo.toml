@@ -1,0 +1,38 @@
+[package]
+name = "room-presets-ghost-test"
+version = "0.6.0"
+edition = "2024"
+authors = ["Room Presets"]
+publish = false
+
+[package.metadata.plugin]
+icon = "icon.png"
+name = { en = "Room Presets Ghost Test" }
+description = { en = "Preview G-Presets furniture at saved heights. Adjust opacity and cyan highlighting in :presets or try :heighttest in a room." }
+
+[package.metadata.plugin.permissions]
+packets = { en = "Read and save WIRED, match variable IDs and place your items with their saved rotation and settings." }
+inventory = { en = "Match required furniture against your inventory and confirm placement." }
+use_inventory = { en = "Place matching items after you confirm an import." }
+read_clipboard = { en = "Read G-Presets JSON only when you click Paste JSON." }
+furni = { en = "Stage imported triggers, apply states and snapshots, and move a Magic Tile if selected." }
+clipboard = { en = "Copy the saved preset only when you press Copy JSON." }
+users = { en = "Use room clicks to select the export area, import origin, trigger tile or stack tile." }
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+plugins = { path = "../rustbbo-ghost-altitude/crates/plugins", version = "=1.1.6" }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+serde_bytes = "0.11"
+
+[workspace]
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

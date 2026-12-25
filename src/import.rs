@@ -1,0 +1,1228 @@
+//! Import preview, source checks and user-confirmed placement.
+use crate::{
+    area::Area,
+    club::Club,
+    placement::{self, Placement},
+    plan,
+    preset::Preset,
+    preview::{self, Ghosts},
+    reader::Reader,
+    restore::{Recipe, Run},
+    staging::Staging,
+    style::Style,
+    supply::{self, Cart, Options, Source, Stock},
+};
+use plugins::prelude::*;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Stage {
+    Files,
+    Reading,
+    Plan,
+    Prepare,
+    Validate,
+    Inventory,
+    Stock,
+    Club,
+    Allocate,
+    Missing,
+    Preview,
+    Check,
+    Ready,
+    Drop,
+    Run,
+    Return,
+    End,
+}
+#[derive(Clone, Copy, PartialEq)]
+enum Picking {
+    None,
+    Origin,
+    Helper,
+    Triggers,
+}
+
+pub(crate) struct Import {
+    room: i32,
+    options: Options,
+    files: Vec<String>,
+    file: String,
+    stage: Stage,
+    message: String,
+    reader: Option<Reader>,
+    preset: Preset,
+    plan: Option<plan::Plan>,
+    recipe: Recipe,
+    inventory: Vec<OwnedFurni>,
+    stock: Stock,
+    inventory_wait: Option<Duration>,
+    cart: Cart,
+    club_status: String,
+    picker: Picking,
+    expires: Duration,
+    anchor: Option<Tile>,
+    requested: Option<Tile>,
+    coords: [String; 2],
+    ghosts: Ghosts,
+    flat_ghosts: bool,
+    show_heights: bool,
+    checked: i32,
+    base: f32,
+    helper: Option<Furni>,
+    parking: Option<Tile>,
+    trigger_tile: Option<Tile>,
+    dropping: Option<Placement>,
+    run: Option<Run>,
+    picking_up: Option<(FurniId, Duration)>,
+}
+
+pub(crate) fn allowed(info: &RoomInfo) -> bool {
+    info.can_build() && Wired.can_edit()
+}
+
+impl Import {
+    pub fn new(info: RoomInfo, options: Options, default: &str) -> Self {
+        let mut files = Storage.names();
+        files.retain(|f| f.to_ascii_lowercase().ends_with(".json"));
+        files.sort();
+        let file = if files.iter().any(|f| f == default) {
+            default.to_string()
+        } else {
+            files.first().cloned().unwrap_or_default()
+        };
+        Self {
+            room: info.id,
+            options,
+            files,
+            file,
+            stage: Stage::Files,
+            message: String::new(),
+            reader: None,
+            preset: Preset::default(),
+            plan: None,
+            recipe: Recipe::default(),
+            inventory: Vec::new(),
+            stock: Stock::default(),
+            inventory_wait: None,
+            cart: Cart::default(),
+            club_status: String::new(),
+            picker: Picking::None,
+            expires: Duration::ZERO,
+            anchor: None,
+            requested: None,
+            coords: Default::default(),
+            ghosts: Ghosts::default(),
+            flat_ghosts: false,
+            show_heights: false,
+            checked: 0,
+            base: f32::INFINITY,
+            helper: None,
+            parking: None,
+            trigger_tile: None,
+            dropping: None,
+            run: None,
+            picking_up: None,
+        }
+    }
+
+    fn can_change_source(&self) -> bool {
+        !matches!(
+            self.stage,
+            Stage::Drop | Stage::Run | Stage::Return | Stage::End
+        )
+    }
+
+    // Both the global settings window and the import window can be open.
+    // Never leave a job checking a stale source or confirming a stale cart.
+    pub fn sync_options(&mut self, options: Options, club: &mut Club) {
+        if self.options == options || !self.can_change_source() {
+            return;
+        }
+        self.options = options;
+        if !matches!(
+            self.stage,
+            Stage::Files | Stage::Reading | Stage::Plan | Stage::Prepare | Stage::Validate
+        ) {
+            self.refresh(club);
+        }
+    }
+
+    fn refresh(&mut self, club: &mut Club) {
+        club.cancel();
+        self.clear_ghosts();
+        self.club_status.clear();
+        self.message.clear();
+        self.inventory_wait = None;
+        self.inventory.clear();
+        self.cart = Cart::default();
+        self.picker = Picking::None;
+        self.anchor = None;
+        self.parking = None;
+        self.trigger_tile = None;
+        self.helper = None;
+        self.stock = Stock::count(&self.preset, self.options);
+        self.stage = Stage::Inventory;
+    }
+
+    pub fn open_file(&mut self, label: &str) -> Result<(), String> {
+        let name = label.trim();
+        let name = if name.to_ascii_lowercase().ends_with(".json") {
+            name.to_owned()
+        } else {
+            format!("{name}.json")
+        };
+        let file = self
+            .files
+            .iter()
+            .find(|f| f.eq_ignore_ascii_case(&name))
+            .ok_or("Preset not found in room-presets-ghost-test.data. Use Paste JSON for an external file.")?;
+        let bytes = crate::reader::read_file(file).ok_or("Could not read the selected file.")?;
+        self.load(file.clone(), bytes)
+    }
+
+    fn load(&mut self, label: String, bytes: Vec<u8>) -> Result<(), String> {
+        self.reader = Some(Reader::new(bytes)?);
+        self.file = label;
+        self.stage = Stage::Reading;
+        self.message.clear();
+        Ok(())
+    }
+
+    fn area(&self, origin: Tile) -> Area {
+        Area::between(
+            origin,
+            (
+                origin.x + self.cart.width - 1,
+                origin.y + self.cart.height - 1,
+            )
+                .into(),
+        )
+    }
+
+    fn pick(&mut self, mode: Picking) {
+        self.picker = mode;
+        self.expires = Clock.open_for() + Duration::from_secs(120);
+        self.message.clear();
+        if mode == Picking::Origin {
+            self.clear_ghosts();
+            self.anchor = None;
+            self.parking = None;
+            self.trigger_tile = None;
+            self.helper = None;
+            self.stage = Stage::Preview;
+        }
+    }
+
+    pub fn escape(&mut self) -> bool {
+        if !self.in_preview() || (self.picker == Picking::None && self.anchor.is_none()) {
+            return false;
+        }
+        self.pick(Picking::Origin);
+        self.picker = Picking::None;
+        true
+    }
+
+    pub fn in_preview(&self) -> bool {
+        matches!(self.stage, Stage::Preview | Stage::Check | Stage::Ready)
+    }
+
+    pub fn clear_ghosts(&mut self) {
+        self.ghosts.clear();
+    }
+
+    fn preview_origin(&self) -> Option<Tile> {
+        if self.picker == Picking::Origin {
+            preview::under_pointer()
+        } else {
+            self.anchor
+        }
+    }
+
+    pub fn repaint(&mut self, style: Style) {
+        self.ghosts.repaint(style);
+    }
+
+    fn update_ghosts(&mut self, info: &RoomInfo, style: Style) {
+        if self.stage == Stage::Check || !preview::use_ghosts(&self.preset.furni) {
+            return;
+        }
+        let Some(origin) = self
+            .preview_origin()
+            .filter(|&t| self.area(t).validate(info).is_ok())
+        else {
+            self.clear_ghosts();
+            return;
+        };
+        let pinned = (self.stage == Stage::Ready).then_some(self.base);
+        self.ghosts.show(
+            origin,
+            &self.preset.furni,
+            &self.cart,
+            pinned,
+            self.flat_ghosts,
+            style,
+        );
+    }
+
+    // Chat can specify an origin before a file is chosen or while the
+    // importer is still loading. Always run the same checks as a room click.
+    pub fn request_origin(&mut self, tile: Tile) -> Result<(), String> {
+        if !self.can_change_source() {
+            return Err("The import location can only change before confirmation.".into());
+        }
+        let info = Room
+            .info()
+            .filter(|r| r.id == self.room)
+            .ok_or("Room changed.")?;
+        Area::between(tile, tile).validate(&info)?;
+        self.coords = [tile.x.to_string(), tile.y.to_string()];
+        if self.in_preview() {
+            self.pick(Picking::Origin);
+            self.choose_at(&Target::Tile(tile), tile)
+        } else {
+            self.requested = Some(tile);
+            Ok(())
+        }
+    }
+
+    pub fn draw(&mut self, over: &mut Overlay) {
+        if !self.in_preview() || (self.anchor.is_none() && self.picker == Picking::None) {
+            return;
+        }
+        if let Some(origin) = self.preview_origin() {
+            let area = self.area(origin);
+            let heights = !self.flat_ghosts && preview::use_ghosts(&self.preset.furni);
+            let start = format!("Start ({}, {})", origin.x, origin.y);
+            if heights {
+                // Leave the furniture unobstructed unless labels are requested.
+                area.draw_with_limit(over, 0);
+                over.corner(Corner::TopLeft)
+                    .text(start)
+                    .background(Color::rgb(20, 83, 103));
+                if self.show_heights
+                    && let Some(base) = self.ghosts.base(origin)
+                {
+                    crate::markers::draw(over, &self.preset.furni, origin, base);
+                }
+            } else {
+                area.draw(over);
+                over.tile(origin)
+                    .text(start)
+                    .background(Color::rgb(20, 83, 103))
+                    .moved(0, -14);
+            }
+            if !heights
+                && self.cart.anchors.len() <= 80
+                && self.picker != Picking::Helper
+                && self.parking.is_none()
+            {
+                for tile in &self.cart.anchors {
+                    over.tile((tile.x + origin.x, tile.y + origin.y))
+                        .paint(Color::rgb(76, 240, 177))
+                        .opacity(53);
+                }
+            }
+        }
+        let hint = match self.picker {
+            Picking::Origin => "Click the first tile of the preset  •  Esc to stop picking",
+            Picking::Helper if self.options.drop_spare => {
+                "Click an empty parking tile outside the preset"
+            }
+            Picking::Helper => "Click your Magic Tile outside the preset",
+            Picking::Triggers => "Click an empty tile outside the layout to park triggers",
+            Picking::None => "Review in :presets  •  Esc clears the preview",
+        };
+        over.corner(Corner::TopLeft)
+            .text(hint)
+            .background(Color::rgb(18, 53, 70));
+        let trigger = if self.picker == Picking::Triggers {
+            preview::under_pointer()
+        } else {
+            self.trigger_tile
+        };
+        if let Some(t) = trigger {
+            let blocked = self.reserved(t) || self.parking_area().is_some_and(|a| a.contains(t));
+            let color = if blocked {
+                Color::rgb(235, 78, 71)
+            } else {
+                Color::rgb(195, 133, 255)
+            };
+            over.tile(t).paint(color).opacity(70);
+            over.tile(t)
+                .text("Triggers")
+                .background(Color::rgb(87, 49, 126))
+                .moved(0, -14);
+        }
+        let parking = if self.picker == Picking::Helper {
+            preview::under_pointer()
+        } else {
+            self.parking
+        };
+        if let Some(t) = parking
+            && let Some(code) = self.options.stack
+            && let Some((mut width, mut length)) = placement::stack_size(code)
+        {
+            let selected = if self.picker == Picking::Helper {
+                Furniture.under_pointer()
+            } else {
+                self.helper.clone()
+            };
+            if !self.options.drop_spare
+                && selected
+                    .is_some_and(|f| matches!(f.direction, Direction::East | Direction::West))
+            {
+                std::mem::swap(&mut width, &mut length);
+            }
+            for x in t.x..t.x + width {
+                for y in t.y..t.y + length {
+                    let inside = self.reserved((x, y).into()) || trigger == Some((x, y).into());
+                    let color = if inside {
+                        Color::rgb(235, 78, 71)
+                    } else {
+                        Color::rgb(250, 188, 58)
+                    };
+                    over.tile((x, y)).paint(color).opacity(56);
+                }
+            }
+            over.tile(t)
+                .text(format!("{} stack tile", self.options.stack_label()))
+                .background(Color::rgb(143, 94, 12));
+        }
+    }
+
+    fn parking_area(&self) -> Option<Area> {
+        let t = self.parking?;
+        let (mut w, mut h) = placement::stack_size(self.options.stack?)?;
+        if self
+            .helper
+            .as_ref()
+            .is_some_and(|f| matches!(f.direction, Direction::East | Direction::West))
+        {
+            std::mem::swap(&mut w, &mut h);
+        }
+        Some(Area::between(t, (t.x + w - 1, t.y + h - 1).into()))
+    }
+
+    fn reserved(&self, t: Tile) -> bool {
+        self.anchor.is_some_and(|a| {
+            self.area(a).contains(t)
+                || self
+                    .recipe
+                    .snapshot_tiles
+                    .binary_search(&Tile {
+                        x: t.x - a.x,
+                        y: t.y - a.y,
+                    })
+                    .is_ok()
+        })
+    }
+
+    fn check_trigger_tile(&self, info: &RoomInfo, tile: Tile) -> Result<(), String> {
+        Area::between(tile, tile).validate(info)?;
+        if self.anchor.is_none()
+            || self.reserved(tile)
+            || self.parking_area().is_some_and(|a| a.contains(tile))
+        {
+            return Err(
+                "Choose a trigger tile outside the layout, snapshots and Magic Tile parking area."
+                    .into(),
+            );
+        }
+        Staging::new(tile).check(true)
+    }
+
+    pub fn choose(&mut self, target: &Target, under: Option<Tile>) -> bool {
+        if self.picker == Picking::None || matches!(target, Target::Window | Target::Wall) {
+            return false;
+        }
+        let at = match target {
+            Target::Tile(t) => Some(*t),
+            Target::Furni(f) => f.tile,
+            _ => under,
+        };
+        let Some(tile) = at else { return false };
+        if let Err(why) = self.choose_at(target, tile) {
+            self.message = why;
+        }
+        true
+    }
+
+    fn choose_at(&mut self, target: &Target, tile: Tile) -> Result<(), String> {
+        let info = Room
+            .info()
+            .filter(|r| r.id == self.room)
+            .ok_or("Room changed.")?;
+        if self.picker == Picking::Origin {
+            self.area(tile).validate(&info)?;
+            self.coords = [tile.x.to_string(), tile.y.to_string()];
+            if self.ghosts.at() != Some(tile) {
+                self.clear_ghosts();
+            }
+            self.anchor = Some(tile);
+            self.checked = 0;
+            self.base = f32::INFINITY;
+            self.stage = Stage::Check;
+        } else if self.picker == Picking::Triggers {
+            self.check_trigger_tile(&info, tile)?;
+            self.trigger_tile = Some(tile);
+        } else {
+            let code = self
+                .options
+                .stack
+                .ok_or("Choose a stack tile size first.")?;
+            let (mut width, mut height) =
+                placement::stack_size(code).ok_or("Unknown stack tile size.")?;
+            let selected = if self.options.drop_spare {
+                None
+            } else {
+                let f = target
+                    .furni()
+                    .filter(|f| f.class.code == code && placement::is_helper(f))
+                    .ok_or_else(|| {
+                        format!("Choose a {} Magic Tile.", self.options.stack_label())
+                    })?;
+                placement::Helper::new(f)?;
+                if matches!(f.direction, Direction::East | Direction::West) {
+                    std::mem::swap(&mut width, &mut height)
+                }
+                Some(f.clone())
+            };
+            let space = Area::between(tile, (tile.x + width - 1, tile.y + height - 1).into());
+            space.validate(&info)?;
+            self.anchor.ok_or("Select a location first.")?;
+            let level = Room.floor_height(tile);
+            let items = if selected.is_none() {
+                Furniture.all()
+            } else {
+                Vec::new()
+            };
+            for x in tile.x..tile.x + width {
+                for y in tile.y..tile.y + height {
+                    let t = Tile { x, y };
+                    if self.reserved(t) || self.trigger_tile == Some(t) {
+                        return Err(
+                            "Park the Magic Tile outside the preset, snapshot positions and trigger tile."
+                                .into(),
+                        );
+                    }
+                    if selected.is_none() {
+                        let ground = Room.floor_height(t).ok_or("Choose an open parking area.")?;
+                        if level != Some(ground)
+                            || Room.height(t) != Some(ground)
+                            || !Furniture.near(t, 0).is_empty()
+                            || items.iter().any(|f| placement::occupies(f, t))
+                        {
+                            return Err("The parking area must be empty.".into());
+                        }
+                    }
+                }
+            }
+            self.helper = selected;
+            self.parking = Some(tile);
+        }
+        self.expires = Clock.open_for() + Duration::from_secs(120);
+        self.message.clear();
+        self.picker = Picking::None;
+        Ok(())
+    }
+
+    fn check(&mut self) -> Result<(), String> {
+        let origin = self.anchor.ok_or("Choose a starting tile.")?;
+        let width = self.cart.width;
+        let floor_size = width * self.cart.height;
+        let size = floor_size + self.recipe.snapshot_tiles.len() as i32;
+        for _ in 0..512 {
+            if self.checked >= size {
+                break;
+            }
+            if self.checked >= floor_size {
+                let rel = self.recipe.snapshot_tiles[(self.checked - floor_size) as usize];
+                let t = Tile {
+                    x: origin.x.saturating_add(rel.x),
+                    y: origin.y.saturating_add(rel.y),
+                };
+                let info = Room.info().ok_or("Room changed.")?;
+                if t.x < 0
+                    || t.y < 0
+                    || t.x >= info.width
+                    || t.y >= info.length
+                    || Room
+                        .floor_height(t)
+                        .is_none_or(|h| !h.is_finite() || h < 0.0)
+                {
+                    return Err(format!(
+                        "Snapshot position ({}, {}) needs floor. Choose another location.",
+                        t.x, t.y
+                    ));
+                }
+                self.checked += 1;
+                continue;
+            }
+            if let Some(h) = preview::floor_at(&self.cart, origin, self.checked)? {
+                self.base = self.base.min(h)
+            }
+            self.checked += 1;
+        }
+        if self.checked == size {
+            if !self.base.is_finite() {
+                return Err("The floor plan is unavailable.".into());
+            }
+            self.stage = Stage::Ready;
+        }
+        Ok(())
+    }
+
+    pub fn added(&mut self, f: &Furni) {
+        if let Some(drop) = &mut self.dropping {
+            drop.added(f)
+        }
+        if let Some(run) = &mut self.run {
+            run.added(f)
+        }
+    }
+    pub fn moved(&mut self, f: &Furni) {
+        if let Some(run) = &mut self.run {
+            run.moved(f);
+        }
+    }
+    pub fn gone(&mut self, f: &OwnedFurni) {
+        if let Some(drop) = &mut self.dropping {
+            drop.gone(f)
+        }
+        if let Some(run) = &mut self.run {
+            run.gone(f)
+        }
+    }
+    pub fn removed(&mut self, f: &Furni) {
+        if let Some(run) = &mut self.run {
+            run.removed(f)
+        }
+        if self.picking_up.is_some_and(|(id, _)| id == f.id) {
+            self.picking_up = None
+        }
+    }
+    pub fn receive(&mut self, p: &PacketIn) {
+        if let Some(run) = &mut self.run {
+            run.receive(p)
+        }
+    }
+
+    fn begin(&mut self, club: &Club) -> Result<(), String> {
+        let info = Room
+            .info()
+            .filter(|r| r.id == self.room && allowed(r))
+            .ok_or("Room or editing rights changed.")?;
+        let origin = self.anchor.ok_or("Select a location first.")?;
+        self.recipe.check_existing_triggers(origin)?;
+        if self.recipe.trigger_count > 0 {
+            let t = self.trigger_tile.ok_or("Choose a trigger tile first.")?;
+            self.check_trigger_tile(&info, t)?;
+            if self.recipe.needs_support && self.options.stack.is_none() {
+                return Err(
+                    "Choose a Magic Tile in Settings to preserve the space for parked triggers."
+                        .into(),
+                );
+            }
+        }
+        self.clear_ghosts();
+        if self.cart.club_count > 0 && club.remaining().is_some_and(|n| n < self.cart.club_count) {
+            self.cart.missing =
+                vec!["Builders' Club capacity changed. Refresh availability.".into()];
+            self.stage = Stage::Missing;
+            return Ok(());
+        }
+        self.message.clear();
+        self.picker = Picking::None;
+        if let Some(code) = self.options.spare() {
+            let spot = self
+                .parking
+                .ok_or("Choose an empty stack tile parking area.")?;
+            // The player can leave the preview open while the room changes.
+            self.choose_at(&Target::Tile(spot), spot)?;
+            let spare = self
+                .cart
+                .spare
+                .as_ref()
+                .ok_or("The extra tile is unavailable.")?;
+            let z = Room
+                .floor_height(spot)
+                .ok_or("No floor at the parking location.")?;
+            self.dropping = Some(spare.start(&supply::helper_item(code)?, spot, z, None)?);
+            self.stage = Stage::Drop;
+        } else {
+            if let Some(f) = &self.helper
+                && Furniture.with_id(f.id).as_ref() != Some(f)
+            {
+                return Err("The Magic Tile moved. Select it again.".into());
+            }
+            self.run = Some(Run::new(
+                origin,
+                self.base,
+                self.helper.clone(),
+                self.trigger_tile,
+            ));
+            self.stage = Stage::Run;
+        }
+        Ok(())
+    }
+
+    fn finish(&mut self, stop: bool) {
+        let summary = self.run.as_ref().map_or_else(String::new, |r| r.summary());
+        let action = if stop {
+            "Import stopped"
+        } else {
+            "Import finished"
+        };
+        self.message = format!("{action}. {summary}.");
+        if self.options.drop_spare
+            && let Some(f) = &self.helper
+        {
+            // Never pick up an unrelated room tile or a user's existing helper.
+            if let Some(current) = Furniture.with_id(f.id)
+                && current.class.code == f.class.code
+                && current.owner_id == f.owner_id
+            {
+                Furniture.pick_up(f.id);
+                self.picking_up = Some((f.id, Clock.open_for() + Duration::from_secs(8)));
+                self.stage = Stage::Return;
+                return;
+            }
+        }
+        self.end()
+    }
+    fn end(&mut self) {
+        self.clear_ghosts();
+        self.stage = Stage::End;
+        Chat.notice(format!("Room Presets • {}", self.message));
+    }
+    pub fn tick(&mut self, club: &mut Club, style: Style) {
+        if self.stage == Stage::End || self.stage == Stage::Files {
+            return;
+        }
+        let Some(info) = Room.info().filter(|r| r.id == self.room && allowed(r)) else {
+            club.cancel();
+            self.message="Room or editing rights changed. Import stopped. Check any placed items and stack tile.".into();
+            self.end();
+            return;
+        };
+        if self.in_preview() {
+            if Clock.open_for() >= self.expires && self.escape() {
+                self.message =
+                    "Preview expired. Pick a location or apply the coordinates again.".into();
+            }
+            self.update_ghosts(&info, style);
+        }
+        if let Err(why) = self.step(club) {
+            match self.stage {
+                Stage::Check => {
+                    self.pick(Picking::Origin);
+                    self.message = why;
+                }
+                Stage::Run => {
+                    if let Some(run) = &mut self.run {
+                        run.paused = Some(why.clone())
+                    }
+                    Chat.notice(format!("Import paused • {why}"));
+                }
+                Stage::Drop => {
+                    self.message = why;
+                }
+                _ => {
+                    club.cancel();
+                    self.message = why;
+                    self.end();
+                }
+            }
+        }
+    }
+
+    fn destination_ui(&mut self, ui: &mut Ui, style: &mut Style) {
+        if self.picker == Picking::Origin {
+            ui.text("Click a starting tile or enter X and Y.").bold();
+        } else if let Some(at) = self.anchor {
+            ui.text(format!("Starting tile ({}, {})", at.x, at.y))
+                .bold();
+        } else {
+            ui.text("Starting tile").bold();
+        }
+        let mut edited = false;
+        ui.row(|ui| {
+            edited |= ui
+                .input("X", &mut self.coords[0])
+                .longest(6)
+                .placeholder("0")
+                .changed();
+            edited |= ui
+                .input("Y", &mut self.coords[1])
+                .longest(6)
+                .placeholder("0")
+                .changed();
+        });
+        if edited {
+            self.escape();
+            self.message.clear();
+        }
+        ui.row(|ui| {
+            if ui.button("Preview here").clicked() {
+                let result = preview::tile(&self.coords[0], &self.coords[1])
+                    .and_then(|tile| self.request_origin(tile));
+                if let Err(why) = result {
+                    self.message = why;
+                }
+            }
+            if self.picker != Picking::Origin {
+                let action = if self.anchor.is_some() {
+                    "Change location"
+                } else {
+                    "Pick location"
+                };
+                if ui.link(action).clicked() {
+                    self.pick(Picking::Origin);
+                }
+            }
+        });
+        if preview::use_ghosts(&self.preset.furni) {
+            if style.controls(ui) {
+                self.repaint(*style);
+            }
+            ui.row(|ui| {
+                ui.toggle("Flat preview", &mut self.flat_ghosts);
+                ui.enabled(!self.flat_ghosts && style.paint().is_some(), |ui| {
+                    ui.toggle("Show heights", &mut self.show_heights);
+                });
+            });
+            if self.ghosts.unavailable() {
+                ui.text("Furniture preview unavailable. The outline shows the full area.")
+                    .small();
+            } else if self.flat_ghosts {
+                ui.text("Flat preview uses the current stack height.")
+                    .small();
+            }
+        } else {
+            ui.text("Tile preview for large layouts. The outline shows the full area.")
+                .small();
+        }
+        if self.stage == Stage::Check {
+            ui.text("Checking floor…").small();
+        }
+    }
+
+    // True means back to the exporter. Closing the window alone never aborts
+    // a job which the player has already confirmed.
+    pub fn view(
+        &mut self,
+        ui: &mut Ui,
+        latest: &[u8],
+        club: &mut Club,
+        source: &mut String,
+        style: &mut Style,
+    ) -> bool {
+        ui.title(match self.stage {
+            Stage::Files => "Choose a preset",
+            Stage::Preview | Stage::Check | Stage::Ready => "Preview placement",
+            Stage::Drop | Stage::Run | Stage::Return => "Import progress",
+            Stage::End => "Import result",
+            _ => "Check availability",
+        });
+        if self.can_change_source() {
+            Source::picker(ui, source);
+            self.sync_options(
+                Options {
+                    source: Source::parse(source),
+                    ..self.options
+                },
+                club,
+            );
+        }
+        if self.stage != Stage::Files {
+            ui.text(&self.file).small();
+        }
+        match self.stage {
+            Stage::Files => {
+                if let Some(tile) = self.requested {
+                    ui.text(format!("Starting tile ({}, {})", tile.x, tile.y))
+                        .bold();
+                }
+                if !self.files.is_empty() {
+                    ui.pick_text("Preset", &mut self.file, &self.files);
+                    if ui.button("Load file").clicked()
+                        && let Err(why) = self.open_file(&self.file.clone())
+                    {
+                        self.message = why;
+                    }
+                } else {
+                    ui.text(
+                        "No saved presets yet. Copy your JSON file contents and choose Paste JSON.",
+                    );
+                }
+                ui.row(|ui| {
+                    if ui.button("Paste JSON").clicked() {
+                        let input = Clipboard
+                            .read()
+                            .ok_or("Copy the JSON text first.".to_owned())
+                            .and_then(|v| self.load("Clipboard".into(), v.into_bytes()));
+                        if let Err(why) = input {
+                            self.message = why
+                        }
+                    }
+                    if !latest.is_empty()
+                        && ui.button("Use last export").clicked()
+                        && let Err(why) = self.load("Last export".into(), latest.to_vec())
+                    {
+                        self.message = why
+                    }
+                });
+                ui.text("Only import files you trust. WIRED can run actions in your room.")
+                    .small();
+            }
+            Stage::Reading => {
+                ui.progress("Reading JSON", self.reader.as_ref().unwrap().fraction());
+            }
+            Stage::Plan | Stage::Prepare | Stage::Validate => {
+                ui.text("Checking placements and WIRED links…");
+            }
+            Stage::Inventory | Stage::Stock | Stage::Allocate => {
+                ui.text(match self.options.source {
+                    Source::Owned => "Checking inventory only…",
+                    Source::Club => "Checking Builders' Club only…",
+                    _ => "Checking furniture availability…",
+                });
+            }
+            Stage::Club => {
+                ui.text(&self.club_status);
+            }
+            Stage::Missing => {
+                if self.options.source == Source::Owned {
+                    ui.text("Inventory only. Builders' Club was skipped.")
+                        .small();
+                } else if !self.club_status.is_empty() {
+                    ui.text(&self.club_status).small();
+                }
+                if self.cart.capacity_shortage > 0 {
+                    ui.text(format!(
+                        "Builders' Club needs {} more free slots.",
+                        self.cart.capacity_shortage
+                    ))
+                    .bold();
+                } else if self.message.is_empty() {
+                    ui.text("Missing furniture").bold();
+                } else {
+                    ui.text("Availability check incomplete").bold();
+                }
+                ui.list(118, |ui| {
+                    for missing in self.cart.missing.iter().take(100) {
+                        ui.text(missing);
+                    }
+                    if self.cart.missing.len() > 100 {
+                        ui.text(format!(
+                            "And {} other classes.",
+                            self.cart.missing.len() - 100
+                        ));
+                    }
+                });
+                ui.text("No items placed. Changing source rechecks this preset.")
+                    .small();
+                if ui.button("Refresh availability").clicked() {
+                    self.refresh(club);
+                }
+            }
+            Stage::Preview | Stage::Check | Stage::Ready => {
+                ui.text(format!(
+                    "{} × {} tiles   •   {} items   •   {} WIREDs",
+                    self.cart.width,
+                    self.cart.height,
+                    self.cart.items.len(),
+                    self.recipe.saves
+                ))
+                .bold();
+                if self.options.source == Source::Owned {
+                    ui.text(format!("Inventory  {}  •  BC skipped", self.cart.own_count));
+                } else {
+                    ui.text(format!(
+                        "Inventory  {}     Builders' Club  {}",
+                        self.cart.own_count, self.cart.club_count
+                    ));
+                }
+                if self.cart.club_count > 0 && club.remaining().is_none() {
+                    ui.text("Club capacity unknown. The hotel checks each placement.")
+                        .small();
+                }
+                if self.recipe.first_count > 0 {
+                    ui.text(format!(
+                        "First pass includes {} placements and {} WIRED saves ({} variables).",
+                        self.recipe.early_count,
+                        self.recipe.first_count,
+                        self.recipe.variable_count
+                    ))
+                    .small();
+                }
+                ui.separator();
+                self.destination_ui(ui, style);
+                if self.stage == Stage::Ready {
+                    if self.options.stack.is_some() {
+                        let action = if self.options.drop_spare {
+                            "Park spare"
+                        } else {
+                            "Select existing"
+                        };
+                        ui.text(format!(
+                            "{action} • {} Magic Tile",
+                            self.options.stack_label()
+                        ));
+                        if let Some(t) = self.parking {
+                            ui.text(format!("Parking at ({}, {}).", t.x, t.y)).small();
+                        }
+                        if self.picker == Picking::Helper {
+                            ui.text(if self.options.drop_spare {
+                                "Click an empty tile outside the layout."
+                            } else {
+                                "Click the stack tile outside the layout."
+                            });
+                        } else if ui.button("Choose stack tile location").clicked() {
+                            self.pick(Picking::Helper)
+                        }
+                    } else if self.recipe.needs_support {
+                        ui.text("Triggers sit beneath other items. Select a Magic Tile in Stacking settings to preserve their space.").bold();
+                    } else {
+                        ui.text("Natural stacking. A height mismatch pauses the import.")
+                            .small();
+                    }
+                    if self.recipe.trigger_count > 0 {
+                        ui.separator();
+                        ui.text(format!("Park triggers  •  {}", self.recipe.trigger_count))
+                            .bold();
+                        if let Some(t) = self.trigger_tile {
+                            ui.text(format!("Reserved tile ({}, {}).", t.x, t.y))
+                                .small();
+                        }
+                        if self.picker == Picking::Triggers {
+                            ui.text("Click an empty tile outside the layout and Magic Tile area.");
+                        } else if ui.button("Choose trigger tile").clicked() {
+                            self.pick(Picking::Triggers)
+                        }
+                        ui.text("Triggers stay here until every WIRED save succeeds. Stopping leaves pending triggers here.").small();
+                    }
+                    if self.picker == Picking::None
+                        && (self.options.stack.is_none() || self.parking.is_some())
+                        && (!self.recipe.needs_support || self.options.stack.is_some())
+                        && (self.recipe.trigger_count == 0 || self.trigger_tile.is_some())
+                    {
+                        ui.text("Stopping leaves placed items in the room. Keep other WIRED editors closed.").small();
+                        let at = self.anchor.expect("a checked location");
+                        let mut confirm = format!(
+                            "Place {} items at ({}, {}) and save {} WIREDs? Inventory {} • Club {}.{}",
+                            self.cart.items.len(),
+                            at.x,
+                            at.y,
+                            self.recipe.saves,
+                            self.cart.own_count,
+                            self.cart.club_count,
+                            if self.options.drop_spare {
+                                " Includes a temporary stack tile."
+                            } else {
+                                ""
+                            }
+                        );
+                        if let Some(t) = self.trigger_tile {
+                            confirm.push_str(&format!(
+                                " Park {} triggers at ({}, {}) until setup finishes.",
+                                self.recipe.trigger_count, t.x, t.y
+                            ));
+                        }
+                        if ui.button("Start import").confirm(confirm).clicked()
+                            && let Err(why) = self.begin(club)
+                        {
+                            self.message = why;
+                        }
+                    }
+                }
+            }
+            Stage::Drop => {
+                ui.text("Placing the temporary stack tile…");
+                if !self.message.is_empty() && ui.button("Retry").clicked() {
+                    self.message.clear();
+                    self.dropping.as_mut().unwrap().retry();
+                }
+                if ui.button("Stop import").clicked() {
+                    self.dropping.as_mut().unwrap().cancel();
+                    self.message =
+                        "Import stopped. Check the temporary tile at the parking location.".into();
+                    self.end();
+                }
+            }
+            Stage::Run => {
+                let run = self.run.as_mut().unwrap();
+                ui.progress(run.summary(), run.progress(&self.recipe));
+                ui.text(run.status(&self.recipe, &self.preset));
+                if let Some(error) = run.paused.as_ref() {
+                    ui.text(error);
+                    if !run.lost_item && ui.button("Retry").clicked() {
+                        run.retry()
+                    }
+                }
+                if ui
+                    .button(if run.stopping {
+                        "Stop immediately"
+                    } else {
+                        "Stop import"
+                    })
+                    .clicked()
+                    && run.cancel()
+                {
+                    self.finish(true);
+                }
+            }
+            Stage::Return => {
+                ui.text("Returning the temporary stack tile…");
+            }
+            Stage::End => {}
+        }
+        if !self.message.is_empty() {
+            ui.text(&self.message);
+        }
+        if !matches!(self.stage, Stage::Run | Stage::Drop | Stage::Return)
+            && ui.link("Back to presets").clicked()
+        {
+            self.clear_ghosts();
+            club.cancel();
+            return true;
+        }
+        false
+    }
+
+    fn step(&mut self, club: &mut Club) -> Result<(), String> {
+        match self.stage {
+            Stage::Reading => {
+                let r = self.reader.as_mut().unwrap();
+                if r.batch()? {
+                    self.preset = self.reader.take().unwrap().preset;
+                    self.stage = Stage::Plan;
+                }
+            }
+            Stage::Plan => {
+                self.plan = Some(plan::build(&self.preset)?);
+                self.stage = Stage::Prepare;
+            }
+            Stage::Prepare => {
+                self.recipe = Recipe::new(&mut self.preset, self.plan.take().unwrap())?;
+                self.stage = Stage::Validate;
+            }
+            Stage::Validate => {
+                self.recipe.validate_writes(&self.preset)?;
+                self.refresh(club);
+            }
+            Stage::Inventory => {
+                if self.options.source == Source::Club {
+                    self.inventory.clear();
+                } else if Inventory.is_loaded(Belongings::Furni) {
+                    self.inventory = Inventory.furni();
+                } else {
+                    let now = Clock.open_for();
+                    let since = *self.inventory_wait.get_or_insert(now);
+                    if now.saturating_sub(since) >= Duration::from_secs(30) {
+                        self.cart.missing =
+                            vec!["Inventory did not load. Open your inventory and refresh.".into()];
+                        self.stage = Stage::Missing;
+                    }
+                    return Ok(());
+                }
+                self.stage = Stage::Stock;
+            }
+            Stage::Stock => {
+                self.stock.add(std::mem::take(&mut self.inventory));
+                if self.options.source == Source::Owned {
+                    self.stage = Stage::Allocate;
+                    return Ok(());
+                }
+                let wanted = self.stock.wanted(self.options.source);
+                if wanted.is_empty() {
+                    self.stage = Stage::Allocate
+                } else {
+                    club.begin(wanted);
+                    self.stage = Stage::Club;
+                }
+            }
+            Stage::Club => match club.step(Clock.open_for()) {
+                Ok(true) => {
+                    self.club_status = club.status();
+                    self.stage = Stage::Allocate;
+                }
+                Ok(false) => self.club_status = club.status(),
+                Err(why) if self.options.source != Source::Club => {
+                    club.cancel();
+                    self.club_status.clear();
+                    self.message = format!("{why} Checking inventory only.");
+                    self.stage = Stage::Allocate;
+                }
+                Err(why) => {
+                    club.cancel();
+                    self.club_status.clear();
+                    self.message = why;
+                    self.stage = Stage::Missing;
+                }
+            },
+            Stage::Allocate => {
+                self.cart =
+                    std::mem::take(&mut self.stock).allocate(&self.preset, self.options, club)?;
+                if self.cart.missing.is_empty() {
+                    self.recipe
+                        .reserve_snapshots(&self.preset, &self.cart.sizes);
+                    if !self.message.is_empty() {
+                        Chat.notice(format!("Room Presets • {}", self.message));
+                    }
+                    self.pick(Picking::Origin);
+                    if let Some(tile) = self.requested.take() {
+                        if let Err(why) = self.request_origin(tile) {
+                            self.message = why;
+                        }
+                    } else {
+                        Chat.notice("Room Presets • Ready to place. Click a starting tile or enter X and Y in :presets.");
+                    }
+                } else {
+                    self.stage = Stage::Missing;
+                }
+            }
+            Stage::Check => self.check()?,
+            Stage::Drop if self.message.is_empty() => {
+                if let Some(id) = self.dropping.as_mut().unwrap().step(Clock.open_for())? {
+                    let f = Furniture
+                        .with_id(id.into())
+                        .ok_or("Cannot find the new Magic Tile.")?;
+                    placement::Helper::new(&f)?;
+                    self.recipe.check_existing_triggers(self.anchor.unwrap())?;
+                    self.helper = Some(f);
+                    self.dropping = None;
+                    self.run = Some(Run::new(
+                        self.anchor.unwrap(),
+                        self.base,
+                        self.helper.clone(),
+                        self.trigger_tile,
+                    ));
+                    self.stage = Stage::Run;
+                }
+            }
+            Stage::Run => {
+                let run = self.run.as_mut().unwrap();
+                if run.tick(&self.preset, &self.recipe, &self.cart.items)? {
+                    let stopped = run.stopping;
+                    self.finish(stopped)
+                }
+            }
+            Stage::Return => {
+                if let Some((id, limit)) = self.picking_up {
+                    if Furniture.with_id(id).is_none() {
+                        self.picking_up = None
+                    } else if Clock.open_for() < limit {
+                        return Ok(());
+                    } else {
+                        self.message
+                            .push_str(&format!(" Check the spare Magic Tile (room ID {id})."));
+                    }
+                }
+                self.end()
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+}

@@ -1,0 +1,693 @@
+//! Single-flight room changes. Never send a later WIRED save until the
+//! previous save is acknowledged and all temporary poses are restored.
+use crate::{
+    decode,
+    placement::{self, Placement},
+    plan::Plan,
+    pose::Pose,
+    preset::{Kind, Location, Preset, Row},
+    save,
+    staging::Staging,
+    supply::Supply,
+};
+use plugins::prelude::*;
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
+
+pub(crate) type Ids = BTreeMap<i32, i32>;
+type Variables = BTreeMap<String, String>;
+
+#[derive(Debug, Clone, Copy)]
+enum Op {
+    Place(usize),
+    Save(Kind, usize),
+    Refresh,
+    Release(usize),
+}
+
+#[derive(Default)]
+pub(crate) struct Recipe {
+    steps: Vec<Op>,
+    members: BTreeMap<i32, usize>,
+    bindings: BTreeMap<i32, Vec<Value>>,
+    pub snapshot_tiles: Vec<Tile>,
+    setup_tiles: BTreeSet<Tile>,
+    names: Variables,
+    pub early_count: usize,
+    pub first_count: usize,
+    pub saves: usize,
+    pub variable_count: usize,
+    pub trigger_count: usize,
+    pub needs_support: bool,
+}
+
+impl Recipe {
+    pub fn new(p: &mut Preset, plan: Plan) -> Result<Self, String> {
+        let mut r = Recipe {
+            early_count: plan.early.len(),
+            first_count: plan.first_saves.len(),
+            saves: plan.first_saves.len() + plan.last_saves.len(),
+            variable_count: p.wired.variables.len(),
+            trigger_count: plan.triggers.len(),
+            needs_support: plan.needs_support,
+            ..Default::default()
+        };
+        for (i, f) in p.furni.iter().enumerate() {
+            r.members.insert(f.id, i);
+            if !f.is_trigger() && Kind::from_code(&f.class_name).is_some() {
+                r.setup_tiles.insert((f.location.x, f.location.y).into());
+            }
+        }
+        for binding in std::mem::take(&mut p.bindings) {
+            let id = binding["wiredId"]
+                .as_i64()
+                .ok_or("Missing binding WIRED ID.")? as i32;
+            r.bindings.entry(id).or_default().push(binding);
+        }
+        // variables_map maps a local name to the *old* ID. A reference's
+        // variableId can be a different, remote ID and must never replace it.
+        for (name, old) in &p.wired.variables_map {
+            r.names.insert(old.clone(), name.clone());
+        }
+        for row in &p.wired.variables {
+            if !p.wired.variables_map.contains_key(&row.config)
+                && p.furni[r.members[&row.wired_id]].class_name != "wf_var_reference"
+                && let Some(old) = row
+                    .variable_id
+                    .as_ref()
+                    .filter(|v| !matches!(v.as_str(), "" | "0" | "n"))
+            {
+                r.names
+                    .entry(old.clone())
+                    .or_insert_with(|| row.config.clone());
+            }
+        }
+        let need_map = !p.wired.variables.is_empty()
+            || plan
+                .first_saves
+                .iter()
+                .chain(&plan.last_saves)
+                .any(|&(k, i)| {
+                    p.wired.rows(k)[i]
+                        .variable_ids
+                        .iter()
+                        .any(|id| save::remap_variable(id, &Variables::new()).is_err())
+                });
+        // For a partial export that references variables in another stack,
+        // resolve their names before placing anything.
+        if need_map && p.wired.variables.is_empty() {
+            r.steps.push(Op::Refresh)
+        }
+        r.steps.extend(plan.early.into_iter().map(Op::Place));
+        let (definitions, modifiers): (Vec<_>, Vec<_>) = plan
+            .first_saves
+            .into_iter()
+            .partition(|(k, _)| *k == Kind::Variable);
+        r.steps
+            .extend(definitions.into_iter().map(|(k, i)| Op::Save(k, i)));
+        if !p.wired.variables.is_empty() {
+            r.steps.push(Op::Refresh)
+        }
+        r.steps
+            .extend(modifiers.into_iter().map(|(k, i)| Op::Save(k, i)));
+        r.steps.extend(plan.later.into_iter().map(Op::Place));
+        r.steps
+            .extend(plan.last_saves.into_iter().map(|(k, i)| Op::Save(k, i)));
+        r.steps.extend(plan.triggers.into_iter().map(Op::Release));
+        Ok(r)
+    }
+
+    // The full rotated footprint can reach outside the layout, even when
+    // the anchor stays inside. Keep both parking areas out of its way.
+    pub fn reserve_snapshots(&mut self, p: &Preset, sizes: &[(i32, i32)]) {
+        let mut tiles = BTreeSet::new();
+        for b in self.bindings.values().flatten() {
+            let i = self.members[&(b["furniId"].as_i64().unwrap() as i32)];
+            let item = &p.furni[i];
+            let (mut w, mut h) = sizes[i];
+            let rotation = b["rotation"].as_i64().map_or(item.rotation, |v| v as u8);
+            if matches!(rotation % 4, 1 | 2) {
+                std::mem::swap(&mut w, &mut h);
+            }
+            let x = b["location"]["x"]
+                .as_i64()
+                .map_or(item.location.x, |v| v as i32);
+            let y = b["location"]["y"]
+                .as_i64()
+                .map_or(item.location.y, |v| v as i32);
+            if Kind::from_code(&item.class_name).is_some() {
+                self.setup_tiles.insert((x, y).into());
+            }
+            for dx in 0..w {
+                for dy in 0..h {
+                    tiles.insert(Tile {
+                        x: x.saturating_add(dx),
+                        y: y.saturating_add(dy),
+                    });
+                }
+            }
+        }
+        self.snapshot_tiles = tiles.into_iter().collect();
+    }
+
+    // Never move another stack's triggers. A WIRED placed on an existing
+    // trigger could become active even if all imported triggers are parked.
+    pub fn check_existing_triggers(&self, origin: Tile) -> Result<(), String> {
+        if self.setup_tiles.is_empty() {
+            return Ok(());
+        }
+        for f in Furniture.all() {
+            if let Some(t) = f.tile
+                && !f.id.on_wall
+                && Kind::from_code(&f.class.code) == Some(Kind::Trigger)
+                && self.setup_tiles.contains(&Tile {
+                    x: t.x - origin.x,
+                    y: t.y - origin.y,
+                })
+            {
+                return Err(format!(
+                    "Existing trigger {} at ({}, {}) could activate WIRED during setup. Keep that stack separate.",
+                    f.id.number, t.x, t.y
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn row<'a>(&self, p: &'a Preset, k: Kind, i: usize) -> (&'a Row, &'a str) {
+        let row = &p.wired.rows(k)[i];
+        (row, &p.furni[self.members[&row.wired_id]].class_name)
+    }
+
+    pub fn validate_writes(&self, p: &Preset) -> Result<(), String> {
+        // Serialize against a temporary identity map only for validation.
+        // Never send these buffers. Real sends require confirmed furniture IDs.
+        let ids = self.members.keys().map(|&id| (id, id)).collect();
+        let vars = self
+            .names
+            .keys()
+            .map(|id| (id.clone(), id.clone()))
+            .collect();
+        for step in &self.steps {
+            if let Op::Save(k, i) = *step {
+                let (row, class) = self.row(p, k, i);
+                let bindings = self
+                    .bindings
+                    .get(&row.wired_id)
+                    .map_or(&[][..], Vec::as_slice);
+                save::build(k, class, row, bindings, &ids, &vars, (0, 0).into(), 0.0)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn resolve(&self, p: &Preset, current: &Variables) -> Result<Variables, String> {
+        let mut map = Variables::new();
+        for (old, name) in &self.names {
+            if let Some(new) = current.get(name) {
+                map.insert(old.clone(), new.clone());
+            }
+        }
+        for step in &self.steps {
+            if let Op::Save(k, i) = *step {
+                let (row, class) = self.row(p, k, i);
+                if class == "wf_var_reference" {
+                    continue;
+                }
+                for id in &row.variable_ids {
+                    if save::remap_variable(id, &map).is_err() {
+                        let parent = id
+                            .strip_prefix('s')
+                            .and_then(|v| v.split_once('-'))
+                            .map_or(id.as_str(), |v| v.0);
+                        let name = self.names.get(parent).map_or(parent, String::as_str);
+                        return Err(format!(
+                            "Variable '{name}' required by {class} was not found. Check the room variable and retry."
+                        ));
+                    }
+                }
+            }
+        }
+        Ok(map)
+    }
+}
+
+enum Ack {
+    Staging,
+    Waiting(Duration),
+    Restore(Result<(), String>),
+    Finished,
+}
+struct Write {
+    pose: Pose,
+    message: Outgoing,
+    bytes: Vec<u8>,
+    ack: Ack,
+    label: String,
+}
+
+impl Write {
+    fn restore(&mut self, outcome: Result<(), String>) {
+        self.pose.restore();
+        self.ack = Ack::Restore(outcome);
+    }
+    fn tick(&mut self, now: Duration) -> Result<bool, String> {
+        match &self.ack {
+            Ack::Staging => match self.pose.step(now) {
+                Ok(true) => {
+                    Packets.send(self.message, &self.bytes);
+                    self.ack = Ack::Waiting(now + Duration::from_secs(8));
+                }
+                Ok(false) => {}
+                Err(error) => self.restore(Err(error)),
+            },
+            Ack::Waiting(deadline) if now >= *deadline => {
+                self.restore(Err("Save timed out. Check this box before retrying.".into()));
+            }
+            Ack::Waiting(_) => {}
+            Ack::Restore(result) => {
+                if self.pose.step(now)? {
+                    let result = result.clone();
+                    self.ack = Ack::Finished;
+                    return result.map(|()| true);
+                }
+            }
+            Ack::Finished => return Err("Save already finished.".into()),
+        }
+        Ok(false)
+    }
+}
+
+#[derive(Default)]
+struct Catalog {
+    map: Variables,
+    hash: Option<i32>,
+    deadline: Duration,
+    done: bool,
+    error: Option<String>,
+}
+
+impl Catalog {
+    fn receive(&mut self, bytes: &[u8]) {
+        if self.done || self.error.is_some() {
+            return;
+        }
+        match decode::variable_map(bytes) {
+            Err(e) => self.error = Some(e),
+            Ok(chunk) => {
+                if self.hash.is_some_and(|h| h != chunk.hash) || !chunk.removed.is_empty() {
+                    self.error = Some("The variable list changed. Retry to reload it.".into());
+                    return;
+                }
+                self.hash = Some(chunk.hash);
+                self.deadline = Clock.open_for() + Duration::from_secs(8);
+                self.map.extend(chunk.variables);
+                self.done = chunk.is_last_chunk;
+            }
+        }
+    }
+}
+
+enum Task {
+    Idle,
+    Place(Box<Placement>),
+    Write(Box<Write>),
+    Read(Catalog),
+    Release(Box<Pose>),
+}
+
+pub(crate) struct Run {
+    pub origin: Tile,
+    pub base: f32,
+    pub helper: Option<Furni>,
+    staging: Option<Staging>,
+    check_triggers: bool,
+    live: Ids,
+    variables: Variables,
+    task: Task,
+    cursor: usize,
+    pub saved: usize,
+    pub paused: Option<String>,
+    pub lost_item: bool,
+    /// On cancel let an active snapshot restore itself before discarding it.
+    pub stopping: bool,
+}
+
+impl Run {
+    pub fn new(origin: Tile, base: f32, helper: Option<Furni>, trigger_tile: Option<Tile>) -> Self {
+        Self {
+            origin,
+            base,
+            helper,
+            staging: trigger_tile.map(Staging::new),
+            check_triggers: false,
+            live: Ids::new(),
+            variables: Variables::new(),
+            task: Task::Idle,
+            cursor: 0,
+            saved: 0,
+            paused: None,
+            lost_item: false,
+            stopping: false,
+        }
+    }
+
+    pub fn added(&mut self, f: &Furni) {
+        self.moved(f);
+        if let Task::Place(task) = &mut self.task {
+            task.added(f)
+        }
+    }
+    pub fn moved(&mut self, f: &Furni) {
+        if Kind::from_code(&f.class.code) == Some(Kind::Trigger)
+            && f.tile != self.staging.as_ref().map(|s| s.tile)
+        {
+            self.check_triggers = true;
+        }
+        if let Some(stage) = &mut self.staging {
+            stage.changed(f);
+        }
+    }
+    pub fn gone(&mut self, f: &OwnedFurni) {
+        if let Task::Place(task) = &mut self.task {
+            task.gone(f)
+        }
+    }
+    pub fn removed(&mut self, f: &Furni) {
+        if !self.stopping && !f.id.on_wall && self.live.values().any(|id| *id == f.id.number) {
+            self.lost_item = true;
+            self.paused = Some(format!(
+                "Imported item {} was removed. Its links may no longer be valid. Stop this import.",
+                f.id.number
+            ));
+        }
+    }
+    pub fn receive(&mut self, packet: &PacketIn) {
+        match (&mut self.task, packet.name) {
+            (Task::Read(c), Incoming::WiredAllVariablesDiffs) => c.receive(&packet.body),
+            (Task::Write(w), Incoming::WiredSaveSuccess) if matches!(w.ack, Ack::Waiting(_)) => {
+                w.restore(Ok(()))
+            }
+            (Task::Write(w), Incoming::WiredValidationError)
+                if matches!(w.ack, Ack::Waiting(_)) =>
+            {
+                let reason = packet
+                    .read::<String>()
+                    .unwrap_or_else(|| "WIRED validation failed".into());
+                w.restore(Err(reason));
+            }
+            _ => {}
+        }
+    }
+
+    pub fn retry(&mut self) {
+        if self.lost_item {
+            return;
+        }
+        self.paused = None;
+        match &mut self.task {
+            Task::Place(t) => t.retry(),
+            Task::Read(_) => self.task = Task::Idle,
+            _ => {}
+        }
+    }
+
+    pub fn cancel(&mut self) -> bool {
+        match &mut self.task {
+            Task::Write(w) if !self.stopping => {
+                self.stopping = true;
+                self.paused = None;
+                if matches!(w.ack, Ack::Staging) {
+                    w.restore(Ok(()))
+                }
+                return false;
+            }
+            Task::Write(w) => w.pose.cancel(),
+            Task::Place(t) => t.cancel(),
+            Task::Release(t) => t.cancel(),
+            _ => {}
+        }
+        true
+    }
+
+    pub fn summary(&self) -> String {
+        let mut summary = format!("{} placed, {} WIREDs saved", self.live.len(), self.saved);
+        if let Some(stage) = &self.staging
+            && !stage.parked.is_empty()
+        {
+            summary.push_str(&format!(
+                ", {} parked at ({}, {})",
+                stage.parked.len(),
+                stage.tile.x,
+                stage.tile.y
+            ));
+        }
+        summary
+    }
+    pub fn progress(&self, recipe: &Recipe) -> f32 {
+        self.cursor as f32 / recipe.steps.len().max(1) as f32
+    }
+    pub fn status(&self, recipe: &Recipe, p: &Preset) -> String {
+        if self.stopping {
+            return "Restoring snapshot furniture…".into();
+        }
+        if let Some(Op::Release(i)) = recipe.steps.get(self.cursor) {
+            let f = &p.furni[*i];
+            let id = self.live.get(&f.id).copied().unwrap_or_default();
+            return format!(
+                "Moving {} • room ID {id} to ({}, {}), Z {:.2}",
+                f.class_name,
+                self.origin.x + f.location.x,
+                self.origin.y + f.location.y,
+                self.base + f.location.z
+            );
+        }
+        match &self.task {
+            Task::Place(t) => t.status(),
+            Task::Write(w) => w.label.clone(),
+            Task::Read(_) => "Refreshing variable IDs by name…".into(),
+            Task::Release(_) => "Moving triggers…".into(),
+            Task::Idle => match recipe.steps.get(self.cursor) {
+                Some(Op::Place(i)) => format!("Placing {}", p.furni[*i].class_name),
+                Some(Op::Save(k, i)) => format!("Setting up {}", recipe.row(p, *k, *i).1),
+                Some(Op::Refresh) => "Refreshing room variables…".into(),
+                Some(Op::Release(_)) => "Moving triggers…".into(),
+                None => "Finishing…".into(),
+            },
+        }
+    }
+
+    pub fn tick(
+        &mut self,
+        p: &Preset,
+        recipe: &Recipe,
+        inventory: &[Supply],
+    ) -> Result<bool, String> {
+        if self.paused.is_some() {
+            return Ok(false);
+        }
+        let Some(&op) = recipe.steps.get(self.cursor) else {
+            return Ok(true);
+        };
+        let now = Clock.open_for();
+        let parking = self.staging.as_ref().map(|s| s.tile);
+        if recipe.trigger_count > 0 && parking.is_none() {
+            return Err("Choose a trigger tile before starting.".into());
+        }
+        if self.check_triggers && !self.stopping && !matches!(op, Op::Release(_)) {
+            recipe.check_existing_triggers(self.origin)?;
+            self.check_triggers = false;
+        }
+        // Check the live set between operations. During a drop or move the
+        // arriving/departing ID is reconciled by that task's acknowledgement.
+        if !self.stopping
+            && let Some(stage) = self.staging.as_mut()
+        {
+            if matches!(self.task, Task::Idle) {
+                let verify = match op {
+                    Op::Place(i) => p.furni[i].is_trigger(),
+                    Op::Release(_) | Op::Save(..) => true,
+                    Op::Refresh => false,
+                };
+                stage.check(verify)?;
+            } else if matches!(&self.task, Task::Write(w) if matches!(w.ack, Ack::Staging)) {
+                stage.check(false)?;
+            }
+        }
+        if matches!(self.task, Task::Idle) {
+            self.task = match op {
+                Op::Place(i) => {
+                    let f = &p.furni[i];
+                    let mut task = if f.is_trigger() {
+                        let tile = parking.ok_or("Missing trigger tile.")?;
+                        let mut parked = f.clone();
+                        parked.location = Location { x: 0, y: 0, z: 0.0 };
+                        let top = Room.height(tile).ok_or("Missing trigger parking floor.")?;
+                        let mut task = inventory[i].start(&parked, tile, top, None)?;
+                        task.staged();
+                        task
+                    } else {
+                        inventory[i]
+                            .start(f, self.origin, self.base, self.helper.as_ref())
+                            .map_err(|why| {
+                                format!(
+                                    "{} at ({}, {}). {why}",
+                                    f.class_name,
+                                    self.origin.x + f.location.x,
+                                    self.origin.y + f.location.y
+                                )
+                            })?
+                    };
+                    task.exclude(parking);
+                    Task::Place(Box::new(task))
+                }
+                Op::Release(i) => {
+                    if self.stopping
+                        || self.saved != recipe.saves
+                        || self.live.len() != p.furni.len()
+                    {
+                        return Err(
+                            "Triggers must stay parked until all WIRED saves are confirmed.".into(),
+                        );
+                    }
+                    let f = &p.furni[i];
+                    let stage = self.staging.as_ref().ok_or("Missing trigger tile.")?;
+                    let id = *self
+                        .live
+                        .get(&f.id)
+                        .filter(|id| stage.parked.contains(id))
+                        .ok_or("Trigger has no confirmed parking ID.")?;
+                    Task::Release(Box::new(Pose::release(
+                        f,
+                        id,
+                        stage.tile,
+                        self.origin,
+                        self.base,
+                        self.helper.as_ref(),
+                    )?))
+                }
+                Op::Save(kind, i) => {
+                    let (row, class) = recipe.row(p, kind, i);
+                    let id = self
+                        .live
+                        .get(&row.wired_id)
+                        .ok_or("WIRED box has no room ID.")?;
+                    let bindings = recipe
+                        .bindings
+                        .get(&row.wired_id)
+                        .map_or(&[][..], Vec::as_slice);
+                    let (message, bytes) = save::build(
+                        kind,
+                        class,
+                        row,
+                        bindings,
+                        &self.live,
+                        &self.variables,
+                        self.origin,
+                        self.base,
+                    )
+                    .map_err(|e| format!("{class} • room ID {id}. {e}"))?;
+                    let mut pose = Pose::new(
+                        bindings,
+                        &self.live,
+                        self.origin,
+                        self.base,
+                        self.helper.as_ref(),
+                    )?;
+                    pose.exclude(parking);
+                    Task::Write(Box::new(Write {
+                        pose,
+                        message,
+                        bytes,
+                        ack: Ack::Staging,
+                        label: format!("Setting up {class} • room ID {id}"),
+                    }))
+                }
+                Op::Refresh => {
+                    Outgoing::WiredGetAllVariablesDiffs.send(0i32);
+                    Task::Read(Catalog {
+                        deadline: now + Duration::from_secs(8),
+                        ..Default::default()
+                    })
+                }
+            };
+        }
+        match (&mut self.task, op) {
+            (Task::Place(t), Op::Place(i)) => {
+                let f = &p.furni[i];
+                let Some(id) = t
+                    .step(now)
+                    .map_err(|why| format!("{} • {why}", t.status()))?
+                else {
+                    return Ok(false);
+                };
+                if self.live.values().any(|&old| old == id) {
+                    return Err("A room ID was assigned twice. Stop the import.".into());
+                }
+                let find = |v: &&Value| v["furniId"].as_i64() == Some(i64::from(f.id));
+                placement::apply_extras(
+                    id,
+                    &f.class_name,
+                    p.ads.iter().find(find),
+                    p.recolorables.iter().find(find),
+                )?;
+                self.live.insert(f.id, id);
+                if f.is_trigger() {
+                    self.staging
+                        .as_mut()
+                        .ok_or("Missing trigger tile.")?
+                        .parked
+                        .insert(id);
+                }
+            }
+            (Task::Release(pose), Op::Release(i)) => {
+                let id = self.live[&p.furni[i].id];
+                if !pose.step(now).map_err(|e| format!("Trigger {id} • {e}"))? {
+                    return Ok(false);
+                }
+                self.staging
+                    .as_mut()
+                    .ok_or("Missing trigger tile.")?
+                    .parked
+                    .remove(&id);
+            }
+            (Task::Write(w), Op::Save(..)) => {
+                match w.tick(now) {
+                    Ok(false) => return Ok(false),
+                    Ok(true) => self.saved += 1,
+                    Err(why) => {
+                        let message = format!("{} • {why}", w.label);
+                        if matches!(w.ack, Ack::Finished) {
+                            self.task = Task::Idle;
+                            if self.stopping {
+                                return Ok(true);
+                            }
+                        }
+                        return Err(message);
+                    }
+                }
+                if self.stopping {
+                    return Ok(true);
+                }
+            }
+            (Task::Read(c), Op::Refresh) => {
+                if let Some(why) = &c.error {
+                    return Err(why.clone());
+                }
+                if !c.done {
+                    if now >= c.deadline {
+                        return Err(
+                            "No complete variable catalog. Retry to request it again.".into()
+                        );
+                    }
+                    return Ok(false);
+                }
+                self.variables = recipe.resolve(p, &c.map)?;
+            }
+            _ => return Err("Import step changed unexpectedly.".into()),
+        }
+        self.cursor += 1;
+        self.task = Task::Idle;
+        Ok(self.cursor == recipe.steps.len())
+    }
+}
