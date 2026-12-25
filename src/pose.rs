@@ -192,6 +192,7 @@ impl Pose {
         item: &Place,
         id: i32,
         parking: Tile,
+        parking_height: f32,
         origin: Tile,
         base: f32,
         helper: Option<&Furni>,
@@ -201,10 +202,14 @@ impl Pose {
             .filter(|f| {
                 f.id == FurniId::from(id)
                     && f.tile == Some(parking)
+                    && placement::at_height(f.height, parking_height)
+                    && f.direction == Direction::ALL[item.rotation as usize]
                     && f.class.code == item.class_name
                     && Kind::from_code(&f.class.code) == Some(Kind::Trigger)
             })
-            .ok_or_else(|| format!("Trigger {id} is missing from its parking tile."))?;
+            .ok_or_else(|| {
+                format!("Check trigger {id} in the staging area at Z {parking_height:.2}.")
+            })?;
         let mut entry = Entry::new(f, &Value::Null, origin, base)?;
         entry.staged = Target {
             tile: (origin.x + item.location.x, origin.y + item.location.y).into(),
@@ -307,7 +312,7 @@ impl Pose {
             if !target.at(&f) {
                 let same_tile = f.tile == Some(target.tile);
                 let size = placement::dimensions(&f.class, target.direction);
-                if self.release && f.tile != Some(entry.original.tile) {
+                if self.release && !entry.original.at(&f) {
                     return Err(format!(
                         "Check trigger {} at ({}, {}). Correct its position, height and rotation before retrying.",
                         f.id, target.tile.x, target.tile.y

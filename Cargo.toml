@@ -1,6 +1,6 @@
 [package]
 name = "room-presets-ghost-test"
-version = "0.6.0"
+version = "0.7.0"
 edition = "2024"
 authors = ["Room Presets"]
 publish = false
@@ -17,13 +17,13 @@ use_inventory = { en = "Place matching items after you confirm an import." }
 read_clipboard = { en = "Read G-Presets JSON only when you click Paste JSON." }
 furni = { en = "Stage imported triggers, apply states and snapshots, and move a Magic Tile if selected." }
 clipboard = { en = "Copy the saved preset only when you press Copy JSON." }
-users = { en = "Use room clicks to select the export area, import origin, trigger tile or stack tile." }
+users = { en = "Use room clicks to select export and staging areas, the import origin or your Magic Tile." }
 
 [lib]
 crate-type = ["cdylib"]
 
 [dependencies]
-plugins = { path = "../rustbbo-ghost-altitude/crates/plugins", version = "=1.1.6" }
+plugins = { git = "https://github.com/Shen-lon/rustbbo.git", rev = "e4785c8f13c1593170e48a326d6d221826c63a90", version = "=1.1.6" }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 serde_bytes = "0.11"

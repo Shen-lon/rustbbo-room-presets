@@ -641,8 +641,7 @@ fn spare_uses_a_separate_inventory_id_and_is_returned() {
     load(&mut c);
     assert!(c.click_tile((5, 5)).is_cancelled());
     c.wait(Duration::from_secs(1));
-    c.open(RoomPresets::PANEL)
-        .click("Choose stack tile location");
+    c.open(RoomPresets::PANEL).click("Choose an empty area");
     // Its upper-right edge overlaps the layout, so it must remain in pick mode.
     assert!(c.click_tile((4, 4)).is_cancelled());
     assert!(c.click_tile((1, 1)).is_cancelled());

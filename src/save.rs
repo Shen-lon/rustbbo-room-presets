@@ -1,6 +1,6 @@
 //! Serialize the *outgoing* editor update. Its field order differs from the
 //! incoming editor definition. See Rustbbo 354807ed, wired/definition.rs.
-use crate::preset::{Kind, Row};
+use crate::preset::{Kind, OutsideItem, Row};
 use plugins::packets::Write;
 use plugins::prelude::{Outgoing, Tile};
 use serde_json::Value;
@@ -94,8 +94,15 @@ pub(crate) fn build(
     } else {
         &row.furni_sources
     };
+    row.validate_outside()?;
+    let (outside, second_outside): (&[OutsideItem], &[OutsideItem]) = row
+        .outside
+        .as_ref()
+        .map_or((&[], &[]), |links| (&links.items, &links.second_items));
     let integers = row.items.len()
         + row.second_items.len()
+        + outside.len()
+        + second_outside.len()
         + row.options.len()
         + sources.len()
         + row.user_sources.len();
@@ -106,17 +113,27 @@ pub(crate) fn build(
         return Err(oversized());
     }
     let mut body = Vec::new();
-    let targets = |items: &[i32], out: &mut Vec<u8>| -> Result<(), String> {
-        (items.len() as i32).write(out);
-        for &id in items {
-            live_id(live, id)?.write(out);
+    let targets = |items: &[i32], links: &[OutsideItem], out: &mut Vec<u8>| -> Result<(), String> {
+        let count = items.len() + links.len();
+        (count as i32).write(out);
+        let mut inside = items.iter();
+        let mut external = links.iter().peekable();
+        for index in 0..count {
+            if let Some(link) = external.next_if(|item| item.index == index) {
+                link.furni_id.write(out);
+            } else {
+                let id = inside
+                    .next()
+                    .ok_or("Invalid outside furniture selection.")?;
+                live_id(live, *id)?.write(out);
+            }
         }
         Ok(())
     };
     live_id(live, row.wired_id)?.write(&mut body);
     row.options.write(&mut body);
     row.config.write(&mut body);
-    targets(&row.items, &mut body)?;
+    targets(&row.items, outside, &mut body)?;
     let message = match kind {
         Kind::Effect => {
             row.delay.unwrap_or(0).write(&mut body);
@@ -156,7 +173,7 @@ pub(crate) fn build(
         }
         id.write(&mut body);
     }
-    targets(&row.second_items, &mut body)?;
+    targets(&row.second_items, second_outside, &mut body)?;
     if body.len() > BODY_LIMIT {
         return Err(oversized());
     }

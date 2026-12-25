@@ -3,6 +3,10 @@ use super::*;
 
 type Point = (i32, i32);
 const PARK: Point = (1, 1);
+const PARK_NEXT: Point = (2, 1);
+
+#[path = "level_tests.rs"]
+mod level_tests;
 const ORIGIN: Point = (3, 4);
 const SECOND: Point = (4, 4);
 const EFFECT: Point = (5, 4);
@@ -98,7 +102,7 @@ fn supported_stack() -> Client<RoomPresets> {
 #[test]
 fn needs_helper_before_importing_above_a_parked_trigger() {
     let mut c = supported_stack();
-    choose_trigger_tile(&mut c);
+    choose_empty_area(&mut c);
     assert!(c.click_tile(PARK).is_cancelled());
     let panel = c.open(RoomPresets::PANEL).story();
     assert!(
@@ -114,7 +118,7 @@ fn needs_helper_before_importing_above_a_parked_trigger() {
     c.wait(TICK);
     let panel = c.open(RoomPresets::PANEL).story();
     assert!(
-        panel.contains("Choose stack tile location") && !panel.contains("Start import"),
+        panel.contains("Select Magic Tile") && !panel.contains("Start import"),
         "{panel}"
     );
     assert!(!c.done().iter().any(|s| s.contains("place_at")));
@@ -137,10 +141,9 @@ fn insert_trigger_under_effect_only_after_saves_and_helper_confirmation() {
         .click("Settings")
         .pick("Stacking", "Choose in room")
         .click("Done");
-    choose_trigger_tile(&mut c);
+    choose_empty_area(&mut c);
     assert!(c.click_tile(PARK).is_cancelled());
-    c.open(RoomPresets::PANEL)
-        .click("Choose stack tile location");
+    c.open(RoomPresets::PANEL).click("Select Magic Tile");
     assert!(
         c.happens(Click::new(
             Target::Furni(helper.clone()),
@@ -233,7 +236,7 @@ fn insert_trigger_under_effect_only_after_saves_and_helper_confirmation() {
     );
 }
 
-fn choose_trigger_tile(c: &mut Client<RoomPresets>) {
+fn choose_empty_area(c: &mut Client<RoomPresets>) {
     for code in [CLICK, TIMER] {
         c.when(
             || Furniture.shape(code),
@@ -252,9 +255,9 @@ fn choose_trigger_tile(c: &mut Client<RoomPresets>) {
     assert!(c.click_tile(ORIGIN).is_cancelled());
     c.wait(TICK);
     let panel = c.open(RoomPresets::PANEL).story();
-    assert!(panel.contains("Choose trigger tile"), "{panel}");
+    assert!(panel.contains("Choose an empty area"), "{panel}");
     assert!(!panel.contains("Start import"), "{panel}");
-    c.open(RoomPresets::PANEL).click("Choose trigger tile");
+    c.open(RoomPresets::PANEL).click("Choose an empty area");
 }
 
 fn moves(c: &Client<RoomPresets>) -> usize {
@@ -265,9 +268,16 @@ fn moves(c: &Client<RoomPresets>) -> usize {
 }
 
 fn stack(c: &mut Client<RoomPresets>, parked: &[Furni]) {
-    c.when(|| Furniture.near(PARK, 0), parked.to_vec());
-    let top = parked.iter().map(|f| f.height + 0.65).fold(0.0, f32::max);
-    c.when(|| Room.height(PARK), Some(top));
+    for at in [PARK, PARK_NEXT] {
+        let local: Vec<_> = parked
+            .iter()
+            .filter(|f| f.tile == Some(at.into()))
+            .cloned()
+            .collect();
+        let top = local.iter().map(|f| f.height + 0.65).fold(0.0, f32::max);
+        c.when(|| Furniture.near(at, 0), local);
+        c.when(|| Room.height(at), Some(top));
+    }
 }
 
 fn success(c: &mut Client<RoomPresets>) {
@@ -292,23 +302,23 @@ fn awaiting_last_save() -> (Client<RoomPresets>, Vec<Furni>) {
         }),
         &[CALL, CLICK, TIMER],
     );
-    choose_trigger_tile(&mut c);
+    choose_empty_area(&mut c);
     assert!(c.click_tile(PARK).is_cancelled());
     c.open(RoomPresets::PANEL).click("Start import");
     assert!(c.question().is_some());
     assert!(!c.done().iter().any(|s| s.contains("place_at")));
     c.say_yes();
     let mut parked = Vec::new();
-    for (inv, code, id, height) in [(-2, CLICK, 8301, 0.0), (-3, TIMER, 7202, 0.65)] {
+    for (inv, code, id, at) in [(-2, CLICK, 8301, PARK), (-3, TIMER, 7202, PARK_NEXT)] {
         c.wait(TICK);
-        assert!(c.did(|| Inventory.place_at(inv, PARK)));
+        assert!(c.did(|| Inventory.place_at(inv, at)), "{:?}", c.done());
         let item = owned(inv, code);
         let f = Furni {
             id: id.into(),
-            tile: Some(PARK.into()),
+            tile: Some(at.into()),
             owner_id: 42,
             class: item.class.clone(),
-            height,
+            height: 0.0,
             ..Default::default()
         };
         parked.push(f.clone());
@@ -349,6 +359,7 @@ fn parked_triggers_keep_their_ids_and_wait_for_the_last_save_and_each_move() {
             .position(|f| c.did(|| Furniture.move_to(f.id, destination(f), Direction::North)))
             .expect("move a parked trigger to its own destination");
         let mut f = parked.remove(next);
+        let from = f.tile;
         let dest = destination(&f);
         f.tile = Some(dest.into());
         f.height = 0.0;
@@ -356,10 +367,7 @@ fn parked_triggers_keep_their_ids_and_wait_for_the_last_save_and_each_move() {
         c.when(|| Furniture.with_id(f.id), Some(f.clone()));
         c.when(|| Furniture.near(dest, 0), vec![f.clone()]);
         c.when(|| Room.height(dest), Some(0.65));
-        c.happens(FurniMoved {
-            furni: f,
-            from: Some(PARK.into()),
-        });
+        c.happens(FurniMoved { furni: f, from });
         c.wait(TICK);
     }
     let panel = c.open(RoomPresets::PANEL).story();
@@ -448,7 +456,7 @@ fn unconfigured_trigger_needs_an_empty_tile_outside_the_layout_and_snapshot() {
         || Inventory.furni(),
         vec![owned(-1, TIMER), lamp, owned(-3, snapshot)],
     );
-    choose_trigger_tile(&mut c);
+    choose_empty_area(&mut c);
     let occupied = (2, 2);
     let lamp = Furni {
         id: 5566.into(),
@@ -483,7 +491,7 @@ fn unconfigured_trigger_needs_an_empty_tile_outside_the_layout_and_snapshot() {
 }
 
 #[test]
-fn spare_magic_tile_cannot_cover_the_trigger_tile_even_with_a_different_anchor() {
+fn spare_and_triggers_share_one_selection_and_recheck_footprints() {
     let mut c = room(
         json!({"furni":[{"id":1,"className":TIMER,"location":{"x":0,"y":0}}]}),
         &[TIMER, "tile_stackmagic2"],
@@ -493,15 +501,44 @@ fn spare_magic_tile_cannot_cover_the_trigger_tile_even_with_a_different_anchor()
         .pick("Stacking", "Drop a spare")
         .pick("Stack tile size", "2 × 2")
         .click("Done");
-    choose_trigger_tile(&mut c);
+    choose_empty_area(&mut c);
     assert!(c.click_tile((2, 2)).is_cancelled());
-    c.open(RoomPresets::PANEL)
-        .click("Choose stack tile location");
-    // The trigger tile is the far corner of this 2 × 2 footprint.
-    assert!(c.click_tile((1, 1)).is_cancelled());
-    assert!(!c.open(RoomPresets::PANEL).story().contains("Start import"));
-    assert!(c.click_tile((5, 1)).is_cancelled());
     let panel = c.open(RoomPresets::PANEL).story();
-    assert!(panel.contains("Start import"), "{panel}");
+    assert!(
+        panel.contains("Spare at (3, 2)") && panel.contains("Start import"),
+        "{panel}"
+    );
+    assert!(!panel.contains("Select Magic Tile"));
     assert!(!c.done().iter().any(|s| s.contains("place_at")));
+    c.open(RoomPresets::PANEL).click("Start import");
+    // A flat rug now overhangs the automatically selected helper footprint.
+    let mut rug = owned(-8, "rug").class;
+    rug.width = 2;
+    c.when(
+        || Furniture.all(),
+        vec![Furni {
+            id: 9200.into(),
+            class: rug,
+            tile: Some((3, 3).into()),
+            ..Default::default()
+        }],
+    );
+    c.say_yes();
+    c.wait(TICK);
+    assert!(!c.done().iter().any(|s| s.contains("place_at")));
+    let panel = c.open(RoomPresets::PANEL).story();
+    assert!(
+        panel.contains("area changed") || panel.contains("room for"),
+        "{panel}"
+    );
+    c.when(|| Furniture.all(), vec![]);
+    c.open(RoomPresets::PANEL).click("Choose an empty area");
+    c.click_tile((2, 2));
+    c.open(RoomPresets::PANEL).click("Start import");
+    c.say_yes();
+    c.wait(TICK);
+    assert!(c.did(|| Inventory.place_at(-2, (3, 2))));
+    placed(&mut c, owned(-2, "tile_stackmagic2"), 88, (3, 2));
+    c.wait(TICK);
+    assert!(c.did(|| Inventory.place_at(-1, (2, 2))));
 }

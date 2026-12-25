@@ -39,7 +39,7 @@ enum Picking {
     None,
     Origin,
     Helper,
-    Triggers,
+    Area,
 }
 
 pub(crate) struct Import {
@@ -70,7 +70,7 @@ pub(crate) struct Import {
     base: f32,
     helper: Option<Furni>,
     parking: Option<Tile>,
-    trigger_tile: Option<Tile>,
+    staging: Option<Staging>,
     dropping: Option<Placement>,
     run: Option<Run>,
     picking_up: Option<(FurniId, Duration)>,
@@ -118,7 +118,7 @@ impl Import {
             base: f32::INFINITY,
             helper: None,
             parking: None,
-            trigger_tile: None,
+            staging: None,
             dropping: None,
             run: None,
             picking_up: None,
@@ -158,7 +158,7 @@ impl Import {
         self.picker = Picking::None;
         self.anchor = None;
         self.parking = None;
-        self.trigger_tile = None;
+        self.staging = None;
         self.helper = None;
         self.stock = Stock::count(&self.preset, self.options);
         self.stage = Stage::Inventory;
@@ -207,7 +207,7 @@ impl Import {
             self.clear_ghosts();
             self.anchor = None;
             self.parking = None;
-            self.trigger_tile = None;
+            self.staging = None;
             self.helper = None;
             self.stage = Stage::Preview;
         }
@@ -325,35 +325,50 @@ impl Import {
         }
         let hint = match self.picker {
             Picking::Origin => "Click the first tile of the preset  •  Esc to stop picking",
-            Picking::Helper if self.options.drop_spare => {
-                "Click an empty parking tile outside the preset"
-            }
-            Picking::Helper => "Click your Magic Tile outside the preset",
-            Picking::Triggers => "Click an empty tile outside the layout to park triggers",
+            Picking::Helper => "Click your Magic Tile outside the layout",
+            Picking::Area => "Click an empty area outside the layout",
             Picking::None => "Review in :presets  •  Esc clears the preview",
         };
         over.corner(Corner::TopLeft)
             .text(hint)
             .background(Color::rgb(18, 53, 70));
-        let trigger = if self.picker == Picking::Triggers {
+        let trigger = if self.picker == Picking::Area {
             preview::under_pointer()
         } else {
-            self.trigger_tile
+            self.staging.as_ref().and_then(Staging::anchor)
         };
         if let Some(t) = trigger {
-            let blocked = self.reserved(t) || self.parking_area().is_some_and(|a| a.contains(t));
+            let blocked = self.reserved(t)
+                || (!self.options.drop_spare && self.parking_area().is_some_and(|a| a.contains(t)));
             let color = if blocked {
                 Color::rgb(235, 78, 71)
             } else {
                 Color::rgb(195, 133, 255)
             };
+            if self.picker != Picking::Area
+                && let Some(stage) = &self.staging
+            {
+                for &slot in stage.tiles.iter().skip(1).take(120) {
+                    over.tile(slot).paint(color).opacity(56);
+                }
+            }
             over.tile(t).paint(color).opacity(70);
             over.tile(t)
-                .text("Triggers")
+                .text(if self.recipe.trigger_count > 0 {
+                    "Triggers"
+                } else {
+                    "Magic Tile"
+                })
                 .background(Color::rgb(87, 49, 126))
                 .moved(0, -14);
         }
-        let parking = if self.picker == Picking::Helper {
+        let parking = if self.picker == Picking::Area && self.options.drop_spare {
+            if self.recipe.trigger_count == 0 {
+                trigger
+            } else {
+                None
+            }
+        } else if self.picker == Picking::Helper {
             preview::under_pointer()
         } else {
             self.parking
@@ -375,7 +390,8 @@ impl Import {
             }
             for x in t.x..t.x + width {
                 for y in t.y..t.y + length {
-                    let inside = self.reserved((x, y).into()) || trigger == Some((x, y).into());
+                    let inside = self.reserved((x, y).into())
+                        || (self.recipe.trigger_count > 0 && trigger == Some((x, y).into()));
                     let color = if inside {
                         Color::rgb(235, 78, 71)
                     } else {
@@ -417,18 +433,36 @@ impl Import {
         })
     }
 
-    fn check_trigger_tile(&self, info: &RoomInfo, tile: Tile) -> Result<(), String> {
-        Area::between(tile, tile).validate(info)?;
-        if self.anchor.is_none()
-            || self.reserved(tile)
-            || self.parking_area().is_some_and(|a| a.contains(tile))
-        {
-            return Err(
-                "Choose a trigger tile outside the layout, snapshots and Magic Tile parking area."
-                    .into(),
-            );
+    fn find_space(&self, info: &RoomInfo, at: Tile) -> Result<crate::space::Space, String> {
+        self.anchor.ok_or("Choose the layout location first.")?;
+        let existing = if self.options.drop_spare {
+            None
+        } else {
+            self.parking_area()
+        };
+        crate::space::Space::find(info, at, self.recipe.trigger_count, self.options, |t| {
+            self.reserved(t) || existing.is_some_and(|a| a.contains(t))
+        })
+    }
+
+    fn validate_space(&self, info: &RoomInfo) -> Result<(), String> {
+        if self.recipe.trigger_count == 0 && !self.options.drop_spare {
+            return Ok(());
         }
-        Staging::new(tile).check(true)
+        let start = if self.recipe.trigger_count > 0 {
+            self.staging.as_ref().and_then(Staging::anchor)
+        } else {
+            self.parking
+        }
+        .ok_or("Choose an empty area first.")?;
+        let fresh = self.find_space(info, start)?;
+        if (self.options.drop_spare && fresh.spare != self.parking)
+            || fresh.staging.as_ref().map(|s| (&s.tiles, s.height))
+                != self.staging.as_ref().map(|s| (&s.tiles, s.height))
+        {
+            return Err("The empty area changed. Choose it again before importing.".into());
+        }
+        Ok(())
     }
 
     pub fn choose(&mut self, target: &Target, under: Option<Tile>) -> bool {
@@ -462,62 +496,45 @@ impl Import {
             self.checked = 0;
             self.base = f32::INFINITY;
             self.stage = Stage::Check;
-        } else if self.picker == Picking::Triggers {
-            self.check_trigger_tile(&info, tile)?;
-            self.trigger_tile = Some(tile);
+        } else if self.picker == Picking::Area {
+            let space = self.find_space(&info, tile)?;
+            self.staging = space.staging;
+            if self.options.drop_spare {
+                self.parking = space.spare;
+            }
         } else {
             let code = self
                 .options
                 .stack
                 .ok_or("Choose a stack tile size first.")?;
+            let f = target
+                .furni()
+                .filter(|f| f.class.code == code && placement::is_helper(f))
+                .ok_or_else(|| format!("Choose a {} Magic Tile.", self.options.stack_label()))?;
+            if self.preset.references_outside(f.id.number) {
+                return Err("That Magic Tile is linked by an outside WIRED selection. Choose a different one.".into());
+            }
+            placement::Helper::new(f)?;
             let (mut width, mut height) =
                 placement::stack_size(code).ok_or("Unknown stack tile size.")?;
-            let selected = if self.options.drop_spare {
-                None
-            } else {
-                let f = target
-                    .furni()
-                    .filter(|f| f.class.code == code && placement::is_helper(f))
-                    .ok_or_else(|| {
-                        format!("Choose a {} Magic Tile.", self.options.stack_label())
-                    })?;
-                placement::Helper::new(f)?;
-                if matches!(f.direction, Direction::East | Direction::West) {
-                    std::mem::swap(&mut width, &mut height)
-                }
-                Some(f.clone())
-            };
-            let space = Area::between(tile, (tile.x + width - 1, tile.y + height - 1).into());
-            space.validate(&info)?;
+            if matches!(f.direction, Direction::East | Direction::West) {
+                std::mem::swap(&mut width, &mut height);
+            }
+            Area::between(tile, (tile.x + width - 1, tile.y + height - 1).into())
+                .validate(&info)?;
             self.anchor.ok_or("Select a location first.")?;
-            let level = Room.floor_height(tile);
-            let items = if selected.is_none() {
-                Furniture.all()
-            } else {
-                Vec::new()
-            };
             for x in tile.x..tile.x + width {
                 for y in tile.y..tile.y + height {
                     let t = Tile { x, y };
-                    if self.reserved(t) || self.trigger_tile == Some(t) {
+                    if self.reserved(t) || self.staging.as_ref().is_some_and(|s| s.contains(t)) {
                         return Err(
-                            "Park the Magic Tile outside the preset, snapshot positions and trigger tile."
+                            "Keep the Magic Tile outside the layout, snapshots and trigger area."
                                 .into(),
                         );
                     }
-                    if selected.is_none() {
-                        let ground = Room.floor_height(t).ok_or("Choose an open parking area.")?;
-                        if level != Some(ground)
-                            || Room.height(t) != Some(ground)
-                            || !Furniture.near(t, 0).is_empty()
-                            || items.iter().any(|f| placement::occupies(f, t))
-                        {
-                            return Err("The parking area must be empty.".into());
-                        }
-                    }
                 }
             }
-            self.helper = selected;
+            self.helper = Some(f.clone());
             self.parking = Some(tile);
         }
         self.expires = Clock.open_for() + Duration::from_secs(120);
@@ -613,16 +630,16 @@ impl Import {
             .filter(|r| r.id == self.room && allowed(r))
             .ok_or("Room or editing rights changed.")?;
         let origin = self.anchor.ok_or("Select a location first.")?;
+        self.preset.check_outside()?;
         self.recipe.check_existing_triggers(origin)?;
-        if self.recipe.trigger_count > 0 {
-            let t = self.trigger_tile.ok_or("Choose a trigger tile first.")?;
-            self.check_trigger_tile(&info, t)?;
-            if self.recipe.needs_support && self.options.stack.is_none() {
-                return Err(
-                    "Choose a Magic Tile in Settings to preserve the space for parked triggers."
-                        .into(),
-                );
-            }
+        self.validate_space(&info)?;
+        if self.recipe.needs_support && self.options.stack.is_none() {
+            return Err(
+                "Choose a Magic Tile in Settings to preserve the space for parked triggers.".into(),
+            );
+        }
+        if self.options.stack.is_some() && !self.options.drop_spare && self.helper.is_none() {
+            return Err("Select your Magic Tile first.".into());
         }
         self.clear_ghosts();
         if self.cart.club_count > 0 && club.remaining().is_some_and(|n| n < self.cart.club_count) {
@@ -637,8 +654,7 @@ impl Import {
             let spot = self
                 .parking
                 .ok_or("Choose an empty stack tile parking area.")?;
-            // The player can leave the preview open while the room changes.
-            self.choose_at(&Target::Tile(spot), spot)?;
+
             let spare = self
                 .cart
                 .spare
@@ -659,7 +675,7 @@ impl Import {
                 origin,
                 self.base,
                 self.helper.clone(),
-                self.trigger_tile,
+                self.staging.take(),
             ));
             self.stage = Stage::Run;
         }
@@ -947,6 +963,11 @@ impl Import {
                     ui.text("Club capacity unknown. The hotel checks each placement.")
                         .small();
                 }
+                let outside = self.preset.outside_count();
+                if outside > 0 {
+                    ui.text(format!("Keep {outside} outside WIRED links by room ID."))
+                        .small();
+                }
                 if self.recipe.first_count > 0 {
                     ui.text(format!(
                         "First pass includes {} placements and {} WIRED saves ({} variables).",
@@ -959,53 +980,65 @@ impl Import {
                 ui.separator();
                 self.destination_ui(ui, style);
                 if self.stage == Stage::Ready {
-                    if self.options.stack.is_some() {
-                        let action = if self.options.drop_spare {
-                            "Park spare"
-                        } else {
-                            "Select existing"
-                        };
+                    if self.options.stack.is_some() && !self.options.drop_spare {
                         ui.text(format!(
-                            "{action} • {} Magic Tile",
+                            "Use your {} Magic Tile",
                             self.options.stack_label()
                         ));
                         if let Some(t) = self.parking {
-                            ui.text(format!("Parking at ({}, {}).", t.x, t.y)).small();
+                            ui.text(format!("Returns to ({}, {}).", t.x, t.y)).small();
                         }
                         if self.picker == Picking::Helper {
-                            ui.text(if self.options.drop_spare {
-                                "Click an empty tile outside the layout."
-                            } else {
-                                "Click the stack tile outside the layout."
-                            });
-                        } else if ui.button("Choose stack tile location").clicked() {
+                            ui.text("Click your Magic Tile outside the layout.");
+                        } else if ui.button("Select Magic Tile").clicked() {
                             self.pick(Picking::Helper)
                         }
-                    } else if self.recipe.needs_support {
-                        ui.text("Triggers sit beneath other items. Select a Magic Tile in Stacking settings to preserve their space.").bold();
-                    } else {
-                        ui.text("Natural stacking. A height mismatch pauses the import.")
-                            .small();
+                    } else if self.recipe.needs_support && self.options.stack.is_none() {
+                        ui.text("Select a Magic Tile in Stacking settings to place triggers under furniture.").bold();
                     }
-                    if self.recipe.trigger_count > 0 {
+                    if self.recipe.trigger_count > 0 || self.options.drop_spare {
                         ui.separator();
-                        ui.text(format!("Park triggers  •  {}", self.recipe.trigger_count))
-                            .bold();
-                        if let Some(t) = self.trigger_tile {
-                            ui.text(format!("Reserved tile ({}, {}).", t.x, t.y))
-                                .small();
+                        let count = self.recipe.trigger_count;
+                        if count > 0 {
+                            ui.text(format!("Temporary area  •  {count} triggers"))
+                                .bold();
+                            if count > 1 && self.options.stack.is_none() {
+                                ui.text(format!("Choose {count} connected squares at the same height. A Magic Tile lets them share one square.")).small();
+                            } else {
+                                ui.text("Triggers stay together at one height until every WIRED save succeeds.").small();
+                            }
                         }
-                        if self.picker == Picking::Triggers {
-                            ui.text("Click an empty tile outside the layout and Magic Tile area.");
-                        } else if ui.button("Choose trigger tile").clicked() {
-                            self.pick(Picking::Triggers)
+                        if self.options.drop_spare {
+                            ui.text(format!(
+                                "Included in this area • {} spare Magic Tile",
+                                self.options.stack_label()
+                            ))
+                            .small();
                         }
-                        ui.text("Triggers stay here until every WIRED save succeeds. Stopping leaves pending triggers here.").small();
+                        if let Some(stage) = &self.staging
+                            && let Some(t) = stage.anchor()
+                        {
+                            ui.text(format!(
+                                "Triggers at ({}, {})  •  Z {:.2}",
+                                t.x, t.y, stage.height
+                            ))
+                            .small();
+                        }
+                        if self.options.drop_spare
+                            && let Some(t) = self.parking
+                        {
+                            ui.text(format!("Spare at ({}, {})", t.x, t.y)).small();
+                        }
+                        if self.picker == Picking::Area {
+                            ui.text("Click an empty area outside the layout.");
+                        } else if ui.button("Choose an empty area").clicked() {
+                            self.pick(Picking::Area)
+                        }
                     }
                     if self.picker == Picking::None
                         && (self.options.stack.is_none() || self.parking.is_some())
                         && (!self.recipe.needs_support || self.options.stack.is_some())
-                        && (self.recipe.trigger_count == 0 || self.trigger_tile.is_some())
+                        && (self.recipe.trigger_count == 0 || self.staging.is_some())
                     {
                         ui.text("Stopping leaves placed items in the room. Keep other WIRED editors closed.").small();
                         let at = self.anchor.expect("a checked location");
@@ -1023,10 +1056,23 @@ impl Import {
                                 ""
                             }
                         );
-                        if let Some(t) = self.trigger_tile {
+                        if let Some(stage) = &self.staging
+                            && let Some(t) = stage.anchor()
+                        {
                             confirm.push_str(&format!(
-                                " Park {} triggers at ({}, {}) until setup finishes.",
-                                self.recipe.trigger_count, t.x, t.y
+                                " Park {} triggers on {} square(s) from ({}, {}) at Z {:.2} until setup finishes.",
+                                self.recipe.trigger_count, stage.tiles.len(), t.x, t.y, stage.height
+                            ));
+                        }
+                        if self.options.drop_spare
+                            && let Some(t) = self.parking
+                        {
+                            confirm.push_str(&format!(" Park the spare at ({}, {}).", t.x, t.y));
+                        }
+                        if self.preset.outside_count() > 0 {
+                            confirm.push_str(&format!(
+                                " Reuse {} WIRED links to existing room items.",
+                                self.preset.outside_count()
                             ));
                         }
                         if ui.button("Start import").confirm(confirm).clicked()
@@ -1108,6 +1154,7 @@ impl Import {
                 self.stage = Stage::Validate;
             }
             Stage::Validate => {
+                self.preset.check_outside()?;
                 self.recipe.validate_writes(&self.preset)?;
                 self.refresh(club);
             }
@@ -1189,14 +1236,18 @@ impl Import {
                         .with_id(id.into())
                         .ok_or("Cannot find the new Magic Tile.")?;
                     placement::Helper::new(&f)?;
+                    self.preset.check_outside()?;
                     self.recipe.check_existing_triggers(self.anchor.unwrap())?;
+                    if let Some(stage) = &mut self.staging {
+                        stage.check(true)?;
+                    }
                     self.helper = Some(f);
                     self.dropping = None;
                     self.run = Some(Run::new(
                         self.anchor.unwrap(),
                         self.base,
                         self.helper.clone(),
-                        self.trigger_tile,
+                        self.staging.take(),
                     ));
                     self.stage = Stage::Run;
                 }

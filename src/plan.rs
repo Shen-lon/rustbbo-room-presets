@@ -170,6 +170,7 @@ pub(crate) fn build(preset: &Preset) -> Result<Plan, String> {
         Kind::Trigger,
     ] {
         for (index, row) in preset.wired.rows(kind).iter().enumerate() {
+            row.validate_outside()?;
             let id = row.wired_id;
             let &placement = ids
                 .get(&id)

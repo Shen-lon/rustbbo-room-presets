@@ -251,12 +251,16 @@ impl Write {
         self.pose.restore();
         self.ack = Ack::Restore(outcome);
     }
-    fn tick(&mut self, now: Duration) -> Result<bool, String> {
+    fn tick(&mut self, now: Duration, row: &Row) -> Result<bool, String> {
         match &self.ack {
             Ack::Staging => match self.pose.step(now) {
                 Ok(true) => {
-                    Packets.send(self.message, &self.bytes);
-                    self.ack = Ack::Waiting(now + Duration::from_secs(8));
+                    if let Err(why) = row.check_outside() {
+                        self.restore(Err(why));
+                    } else {
+                        Packets.send(self.message, &self.bytes);
+                        self.ack = Ack::Waiting(now + Duration::from_secs(8));
+                    }
                 }
                 Ok(false) => {}
                 Err(error) => self.restore(Err(error)),
@@ -334,12 +338,12 @@ pub(crate) struct Run {
 }
 
 impl Run {
-    pub fn new(origin: Tile, base: f32, helper: Option<Furni>, trigger_tile: Option<Tile>) -> Self {
+    pub fn new(origin: Tile, base: f32, helper: Option<Furni>, staging: Option<Staging>) -> Self {
         Self {
             origin,
             base,
             helper,
-            staging: trigger_tile.map(Staging::new),
+            staging,
             check_triggers: false,
             live: Ids::new(),
             variables: Variables::new(),
@@ -360,7 +364,10 @@ impl Run {
     }
     pub fn moved(&mut self, f: &Furni) {
         if Kind::from_code(&f.class.code) == Some(Kind::Trigger)
-            && f.tile != self.staging.as_ref().map(|s| s.tile)
+            && !self
+                .staging
+                .as_ref()
+                .is_some_and(|s| f.tile.is_some_and(|t| s.contains(t)))
         {
             self.check_triggers = true;
         }
@@ -433,13 +440,14 @@ impl Run {
     pub fn summary(&self) -> String {
         let mut summary = format!("{} placed, {} WIREDs saved", self.live.len(), self.saved);
         if let Some(stage) = &self.staging
-            && !stage.parked.is_empty()
+            && stage.count() > 0
+            && let Some(anchor) = stage.anchor()
         {
             summary.push_str(&format!(
                 ", {} parked at ({}, {})",
-                stage.parked.len(),
-                stage.tile.x,
-                stage.tile.y
+                stage.count(),
+                anchor.x,
+                anchor.y
             ));
         }
         summary
@@ -490,9 +498,23 @@ impl Run {
             return Ok(true);
         };
         let now = Clock.open_for();
-        let parking = self.staging.as_ref().map(|s| s.tile);
-        if recipe.trigger_count > 0 && parking.is_none() {
-            return Err("Choose a trigger tile before starting.".into());
+        let parking = self.staging.as_ref().and_then(Staging::anchor);
+        if recipe.trigger_count > 0 {
+            let stage = self
+                .staging
+                .as_ref()
+                .ok_or("Choose an empty area before starting.")?;
+            let required = if self.helper.is_some() {
+                1
+            } else {
+                recipe.trigger_count
+            };
+            if stage.tiles.len() != required {
+                return Err(
+                    "Choose an empty area with enough space for every trigger at one height."
+                        .into(),
+                );
+            }
         }
         if self.check_triggers && !self.stopping && !matches!(op, Op::Release(_)) {
             recipe.check_existing_triggers(self.origin)?;
@@ -510,6 +532,9 @@ impl Run {
                     Op::Refresh => false,
                 };
                 stage.check(verify)?;
+            } else if matches!((&self.task, op), (Task::Place(t), Op::Place(i)) if !t.sent() && p.furni[i].is_trigger())
+            {
+                stage.preparing(self.helper.as_ref().map(|f| f.id))?;
             } else if matches!(&self.task, Task::Write(w) if matches!(w.ack, Ack::Staging)) {
                 stage.check(false)?;
             }
@@ -518,16 +543,16 @@ impl Run {
             self.task = match op {
                 Op::Place(i) => {
                     let f = &p.furni[i];
-                    let mut task = if f.is_trigger() {
-                        let tile = parking.ok_or("Missing trigger tile.")?;
+                    let task = if f.is_trigger() {
+                        let stage = self.staging.as_ref().ok_or("Missing staging area.")?;
+                        let tile = stage.next_slot()?;
                         let mut parked = f.clone();
                         parked.location = Location { x: 0, y: 0, z: 0.0 };
-                        let top = Room.height(tile).ok_or("Missing trigger parking floor.")?;
-                        let mut task = inventory[i].start(&parked, tile, top, None)?;
-                        task.staged();
-                        task
+                        // Use the chosen floor Z for the whole batch. A helper may
+                        // cover this one square only while parking the next trigger.
+                        inventory[i].start(&parked, tile, stage.height, self.helper.as_ref())?
                     } else {
-                        inventory[i]
+                        let mut task = inventory[i]
                             .start(f, self.origin, self.base, self.helper.as_ref())
                             .map_err(|why| {
                                 format!(
@@ -536,9 +561,10 @@ impl Run {
                                     self.origin.x + f.location.x,
                                     self.origin.y + f.location.y
                                 )
-                            })?
+                            })?;
+                        task.exclude(parking);
+                        task
                     };
-                    task.exclude(parking);
                     Task::Place(Box::new(task))
                 }
                 Op::Release(i) => {
@@ -551,16 +577,16 @@ impl Run {
                         );
                     }
                     let f = &p.furni[i];
-                    let stage = self.staging.as_ref().ok_or("Missing trigger tile.")?;
+                    let stage = self.staging.as_ref().ok_or("Missing staging area.")?;
                     let id = *self
                         .live
                         .get(&f.id)
-                        .filter(|id| stage.parked.contains(id))
                         .ok_or("Trigger has no confirmed parking ID.")?;
                     Task::Release(Box::new(Pose::release(
                         f,
                         id,
-                        stage.tile,
+                        stage.slot(id)?,
+                        stage.height,
                         self.origin,
                         self.base,
                         self.helper.as_ref(),
@@ -635,9 +661,8 @@ impl Run {
                 if f.is_trigger() {
                     self.staging
                         .as_mut()
-                        .ok_or("Missing trigger tile.")?
-                        .parked
-                        .insert(id);
+                        .ok_or("Missing staging area.")?
+                        .confirm(id, Direction::ALL[f.rotation as usize])?;
                 }
             }
             (Task::Release(pose), Op::Release(i)) => {
@@ -647,12 +672,11 @@ impl Run {
                 }
                 self.staging
                     .as_mut()
-                    .ok_or("Missing trigger tile.")?
-                    .parked
-                    .remove(&id);
+                    .ok_or("Missing staging area.")?
+                    .release(id);
             }
-            (Task::Write(w), Op::Save(..)) => {
-                match w.tick(now) {
+            (Task::Write(w), Op::Save(kind, i)) => {
+                match w.tick(now, recipe.row(p, kind, i).0) {
                     Ok(false) => return Ok(false),
                     Ok(true) => self.saved += 1,
                     Err(why) => {

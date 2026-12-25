@@ -18,6 +18,7 @@ mod restore;
 mod save;
 #[cfg(test)]
 mod selected_tile_test;
+mod space;
 mod staging;
 mod style;
 mod supply;
@@ -41,6 +42,7 @@ struct RoomPresets {
     stacking: String,
     #[default("1 × 1")]
     stack_size: String,
+    save_outside: bool,
     #[skip]
     changing_settings: bool,
     #[skip]
@@ -153,7 +155,7 @@ impl RoomPresets {
         ui.pick_text("Stack tile size", &mut self.stack_size, &labels(&sizes));
         ui.text(match self.stacking.as_str(){
             "Choose in room"=>"Select a matching Magic Tile in your room. It returns to its starting position.",
-            "Drop a spare"=>"Reserve an extra Magic Tile from your selected source. Choose where to park it before starting.",
+            "Drop a spare"=>"Reserve an extra Magic Tile from your selected source. It shares the empty area with parked triggers.",
             _=>"Natural stacking uses the current stack height. Pick another mode to set custom heights."
         }).small();
         ui.text("Changes update the preview. A confirmed import keeps its original settings.")
@@ -200,7 +202,11 @@ impl RoomPresets {
 
     fn prepare(&mut self, room: i32, snapshot: Snapshot) -> Result<(), String> {
         let mut index = match snapshot {
-            Snapshot::Collected(items, area) => Box::new(Index::new(items, area)?),
+            Snapshot::Collected(items, area) => Box::new(Index::with_outside(
+                items,
+                area,
+                (area.is_some() && self.save_outside).then_some(room),
+            )?),
             Snapshot::Indexing(index) => index,
         };
         if !index.process(&self.data)? {
@@ -240,6 +246,12 @@ impl RoomPresets {
         );
         if layout.walls > 0 {
             msg.push_str(&format!(" Skipped {} wall items.", layout.walls))
+        }
+        if layout.saved_links > 0 {
+            msg.push_str(&format!(
+                " {} outside links saved by ID.",
+                layout.saved_links
+            ));
         }
         if layout.omitted_links > 0 {
             msg.push_str(&format!(
@@ -579,6 +591,15 @@ impl RoomPresets {
             .longest(44);
         if let Some(picker) = self.picker {
             ui.separator();
+            ui.toggle(
+                "Save outside the range furnis by ID",
+                &mut self.save_outside,
+            );
+            ui.text(if self.save_outside {
+                "Keep WIRED links to furniture outside this area. These links only work in this room."
+            } else {
+                "Only furniture inside the area will be linked."
+            }).small();
             match picker.pick {
                 Pick::First => {
                     ui.text("Click the first corner in the room.");
@@ -597,7 +618,8 @@ impl RoomPresets {
                 }
                 Pick::Ready(area) => {
                     ui.text(area.label()).bold();
-                    ui.text("Includes stacks anchored inside. Links to outside furniture will be skipped.").small();
+                    ui.text("Includes stacks anchored inside the selection.")
+                        .small();
                     ui.row(|ui| {
                         if ui.button("Export area").clicked() {
                             if Room.info().is_none_or(|r| r.id != picker.room) {

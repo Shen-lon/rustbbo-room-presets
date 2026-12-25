@@ -6,6 +6,9 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
+mod outside;
+pub(crate) use outside::{Outside, OutsideItem};
+
 pub(crate) type Details = BTreeMap<i32, Detail>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -113,6 +116,8 @@ pub(crate) struct Row {
     pub items: Vec<i32>,
     #[serde(default)]
     pub second_items: Vec<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outside: Option<Outside>,
     #[serde(default)]
     pub options: Vec<i32>,
     #[serde(default)]
@@ -165,11 +170,14 @@ pub(crate) struct Layout {
     pub walls: usize,
     pub missing_details: usize,
     pub omitted_links: usize,
+    pub saved_links: usize,
     pub omitted_bindings: usize,
     pub completed: usize,
     pub origin: (i32, i32),
     pub end: (i32, i32),
     ids: BTreeMap<i32, i32>,
+    outside_room: Option<i32>,
+    outside_classes: BTreeMap<i32, String>,
     base: f64,
     preset: Preset,
 }
@@ -181,10 +189,34 @@ pub(crate) struct Index {
 }
 
 impl Index {
-    pub fn new(mut furniture: Vec<Furni>, area: Option<Area>) -> Result<Self, String> {
+    #[cfg(test)]
+    pub fn new(furniture: Vec<Furni>, area: Option<Area>) -> Result<Self, String> {
+        Self::with_outside(furniture, area, None)
+    }
+
+    pub fn with_outside(
+        mut furniture: Vec<Furni>,
+        area: Option<Area>,
+        room: Option<i32>,
+    ) -> Result<Self, String> {
         let total = furniture.len();
-        furniture.retain(|f| {
-            !f.id.on_wall && area.is_none_or(|a| f.tile.is_some_and(|t| a.contains(t)))
+        let outside_room = area.and(room);
+        let mut outside_classes = BTreeMap::new();
+        furniture.retain_mut(|f| {
+            if f.id.on_wall {
+                return false;
+            }
+            if area.is_none_or(|a| f.tile.is_some_and(|t| a.contains(t))) {
+                return true;
+            }
+            if outside_room.is_some()
+                && f.tile.is_some()
+                && f.id.number != 0
+                && !f.class.code.is_empty()
+            {
+                outside_classes.insert(f.id.number, std::mem::take(&mut f.class.code));
+            }
+            false
         });
         if furniture.is_empty() {
             if area.is_some() {
@@ -196,6 +228,8 @@ impl Index {
         }
         let mut layout = Layout {
             area,
+            outside_room,
+            outside_classes,
             walls: if area.is_some() {
                 0
             } else {
@@ -360,18 +394,36 @@ impl Layout {
         )
         .map_err(|why| format!("{b} • {why}"))?;
         let mut missing = 0;
-        let mut mapped = |ids: Vec<i32>| -> Vec<i32> {
-            ids.into_iter()
-                .filter_map(|id| {
-                    let found = self.ids.get(&id).copied();
-                    if found.is_none() {
-                        missing += 1
-                    }
-                    found
-                })
-                .collect()
+        let mut mapped = |ids: Vec<i32>| {
+            let mut inside = Vec::new();
+            let mut outside = Vec::new();
+            for id in ids {
+                if let Some(&local) = self.ids.get(&id) {
+                    inside.push(local);
+                } else if let Some(class) = self.outside_classes.get(&id) {
+                    outside.push(OutsideItem {
+                        index: inside.len() + outside.len(),
+                        furni_id: id,
+                        class_name: class.clone(),
+                    });
+                } else {
+                    missing += 1;
+                }
+            }
+            (inside, outside)
         };
         let local = !matches!(b.class.as_str(), "wf_var_reference" | "wf_var_context");
+        let (items, external) = mapped(def.items);
+        let (second_items, second_external) = mapped(def.second_items);
+        let saved = external.len() + second_external.len();
+        let outside = self
+            .outside_room
+            .filter(|_| saved > 0)
+            .map(|room_id| Outside {
+                room_id,
+                items: external,
+                second_items: second_external,
+            });
         let w = &mut self.preset.wired;
         for (name, id) in def.variables {
             w.variables_map.entry(name).or_insert(id);
@@ -388,8 +440,9 @@ impl Layout {
         let row = Row {
             wired_id,
             config,
-            items: mapped(def.items),
-            second_items: mapped(def.second_items),
+            items,
+            second_items,
+            outside,
             options: def.options,
             variable_ids: def.variable_ids,
             furni_sources: def.furni_sources,
@@ -410,6 +463,7 @@ impl Layout {
         }
         .push(row);
         self.omitted_links += missing;
+        self.saved_links += saved;
         self.omitted_bindings += omitted_bindings;
         self.preset.bindings.extend(bindings);
         self.completed += 1;

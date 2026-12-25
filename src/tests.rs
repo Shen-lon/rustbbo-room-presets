@@ -5,6 +5,9 @@ use plugins::packets::Write;
 use plugins::testing::Client;
 use serde_json::{Value, json};
 
+#[path = "outside_tests.rs"]
+mod outside_tests;
+
 fn item(id: i32, code: &str, x: i32) -> Furni {
     Furni {
         id: id.into(),

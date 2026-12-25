@@ -60,8 +60,7 @@ fn selected_tile_matches_size_and_returns_to_its_original_height_without_pickup(
     assert!(c.click_tile(dest).is_cancelled());
     let tick = Duration::from_secs(1);
     c.wait(tick);
-    c.open(RoomPresets::PANEL)
-        .click("Choose stack tile location");
+    c.open(RoomPresets::PANEL).click("Select Magic Tile");
     let mut wrong = tile.clone();
     wrong.id = 76.into();
     wrong.class.code = "tile_stackmagic".into();

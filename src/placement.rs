@@ -19,7 +19,7 @@ fn player() -> Result<i32, String> {
         .ok_or_else(|| "Your account ID is unavailable.".to_string())
 }
 
-fn at_height(actual: f32, wanted: f32) -> bool {
+pub(crate) fn at_height(actual: f32, wanted: f32) -> bool {
     (actual - wanted).abs() <= HEIGHT_TOLERANCE
 }
 
@@ -437,7 +437,6 @@ pub(crate) struct Placement {
     state: Option<i32>,
     helper: Option<Helper>,
     using_helper: bool,
-    staged: bool,
     sent: bool,
     waiting: Option<Duration>,
     candidate: Option<i32>,
@@ -548,7 +547,6 @@ impl Placement {
             state,
             helper: helper.map(Helper::new).transpose()?,
             using_helper: false,
-            staged: false,
             sent: false,
             waiting: None,
             candidate: None,
@@ -565,10 +563,8 @@ impl Placement {
         }
     }
 
-    /// Parking triggers are dropped on the natural stack. Their saved Z
-    /// applies only to the later move into the actual preset.
-    pub fn staged(&mut self) {
-        self.staged = true;
+    pub fn sent(&self) -> bool {
+        self.sent
     }
 
     fn matches(&self, f: &Furni) -> bool {
@@ -655,10 +651,9 @@ impl Placement {
                 let top = Room
                     .height(self.tile)
                     .ok_or_else(|| format!("No floor at ({}, {}).", self.tile.x, self.tile.y))?;
-                self.using_helper = !self.staged
-                    && self.helper.is_some()
-                    && needs_helper(self.tile, self.z, top, self.size);
-                if !self.staged && self.helper.is_none() && !at_height(top, self.z) {
+                self.using_helper =
+                    self.helper.is_some() && needs_helper(self.tile, self.z, top, self.size);
+                if self.helper.is_none() && !at_height(top, self.z) {
                     return Err(format!(
                         "{} needs height {:.2}, but the stack is {top:.2}. Adjust it before retrying or select a Magic Tile.",
                         self.class, self.z
@@ -751,13 +746,7 @@ impl Placement {
         {
             return Ok(None);
         }
-        if self.staged && f.direction != self.direction {
-            return Err(format!(
-                "{} (room ID {id}) landed at rotation {}. Correct it to rotation {} and retry.",
-                self.class, f.direction as u8, self.direction as u8
-            ));
-        }
-        if !self.staged && (!at_height(f.height, self.z) || f.direction != self.direction) {
+        if !at_height(f.height, self.z) || f.direction != self.direction {
             return Err(format!(
                 "{} (room ID {id}) landed at Z {:.2}, rotation {}. Correct it to Z {:.2}, rotation {} and retry.",
                 self.class, f.height, f.direction as u8, self.z, self.direction as u8
@@ -1168,12 +1157,11 @@ mod tests {
     }
 
     #[test]
-    fn staged_trigger_accepts_natural_landing_height_but_checks_class_and_direction() {
+    fn staged_trigger_requires_exact_landing_height_class_and_direction_without_redropping() {
         let (mut c, mut item, mut owned, mut f) = setup();
         item.class_name = "wf_trg_says_something".into();
         owned.class.code = item.class_name.clone();
         let mut p = Placement::new(&item, &owned, (3, 3).into(), 1.0, None).unwrap();
-        p.staged();
         let now = Duration::ZERO;
         assert_eq!(p.step(now), Ok(None));
         p.gone(&owned);
@@ -1187,6 +1175,10 @@ mod tests {
         assert!(p.step(now).unwrap_err().contains("rotation"));
         p.retry();
         f.direction = Direction::North;
+        c.when(|| Furniture.with_id(f.id), Some(f.clone()));
+        assert!(p.step(now).unwrap_err().contains("Correct it to Z 1.00"));
+        p.retry();
+        f.height = 1.0;
         c.when(|| Furniture.with_id(f.id), Some(f.clone()));
         assert_eq!(p.step(now), Ok(Some(f.id.number)));
         assert_eq!(
