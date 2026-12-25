@@ -69,7 +69,7 @@ fn pick(c: &mut Client<RoomPresets>, f: &Furni) {
 }
 fn start(c: &mut Client<RoomPresets>) {
     c.command(":move");
-    assert!(c.open(RoomPresets::PANEL).shows("Move furniture"));
+    assert!(c.open(RoomPresets::MOVE_WINDOW).shows("Move furniture"));
 }
 fn preview(c: &mut Client<RoomPresets>, f: &Furni, t: (i32, i32), height: f32) {
     let ghost = f
@@ -252,7 +252,7 @@ fn red_originals_have_no_ghost_and_only_confirmed_ready_ids_move() {
     start(&mut c);
     pick(&mut c, &a);
     pick(&mut c, &b);
-    c.open(RoomPresets::PANEL)
+    c.open(RoomPresets::MOVE_WINDOW)
         .click("Adjust position")
         .slide("X", 1);
     let m = &c.plugin().mover;
@@ -266,7 +266,7 @@ fn red_originals_have_no_ghost_and_only_confirmed_ready_ids_move() {
             .outline(RED)
     );
     assert!(!m.ghosts.contains_key(&b.id));
-    c.open(RoomPresets::PANEL).click("Move here");
+    c.open(RoomPresets::MOVE_WINDOW).click("Move here");
     assert!(c.question().is_some());
     assert!(!c.did(|| a.move_to((4, 4))));
     c.say_yes();
@@ -285,11 +285,11 @@ fn rectangle_and_axis_follow_are_local_and_escape_restores_the_originals() {
     preview(&mut c, &items[0], (4, 4), 0.);
     preview(&mut c, &items[1], (4, 5), 0.);
     start(&mut c);
-    c.open(RoomPresets::PANEL).click("Area");
+    c.open(RoomPresets::MOVE_WINDOW).click("Area");
     assert!(c.click_tile((3, 5)).is_cancelled());
     assert!(c.click_tile((3, 4)).is_cancelled());
     assert_eq!(c.plugin().mover.selected.len(), 2);
-    c.open(RoomPresets::PANEL).click("Adjust position");
+    c.open(RoomPresets::MOVE_WINDOW).click("Adjust position");
     c.click_tile((5, 4));
     c.when(|| Pointer.tile(), Some((6, 7).into()));
     c.wait(TICK);
@@ -303,26 +303,28 @@ fn rectangle_and_axis_follow_are_local_and_escape_restores_the_originals() {
     assert!(!c.did(|| items[0].move_to((4, 4))));
 }
 #[test]
-fn changing_z_and_flatten_updates_the_same_ghost_and_tab_switch_cleans_it() {
+fn changing_z_and_flatten_updates_the_same_ghost_and_switching_to_copy_cleans_it() {
     let items = [lamp(1, 3, 4, 2.), lamp(2, 3, 4, 3.), helper()];
     let mut c = room(&items);
     for f in &items[..2] {
         preview(&mut c, f, (3, 4), f.height + 0.5);
     }
     start(&mut c);
-    c.open(RoomPresets::PANEL).click("Stack");
+    c.open(RoomPresets::MOVE_WINDOW).click("Stack");
     c.click_tile((3, 4));
-    c.open(RoomPresets::PANEL)
+    c.open(RoomPresets::MOVE_WINDOW)
         .click("Adjust position")
         .toggle("Use stacker")
         .slide("Z", 0.5);
     assert_eq!(c.plugin().mover.ghosts.len(), 2);
-    c.open(RoomPresets::PANEL).toggle("Flatten");
+    c.open(RoomPresets::MOVE_WINDOW).toggle("Flatten");
     let m = &c.plugin().mover;
     assert_eq!(m.helper.as_ref().unwrap().id, items[2].id);
     assert!(m.plan.moves.iter().all(|s| s.height == 2.5));
     assert_eq!(m.ghosts[&items[1].id].0, GhostId(102));
-    c.open(RoomPresets::PANEL).tab("Copy");
+    c.command(":copy");
+    assert!(c.is_open(RoomPresets::PANEL));
+    assert!(!c.is_open(RoomPresets::MOVE_WINDOW));
     assert!(c.plugin().mover.paints.is_empty());
     assert!(c.did(|| GhostId(102).remove()));
 }
@@ -394,10 +396,10 @@ fn closing_the_panel_restores_hidden_items_without_sending_a_move() {
     preview(&mut c, &f, (4, 4), 0.);
     start(&mut c);
     pick(&mut c, &f);
-    c.open(RoomPresets::PANEL)
+    c.open(RoomPresets::MOVE_WINDOW)
         .click("Adjust position")
         .slide("X", 1);
-    c.close(RoomPresets::PANEL);
+    c.close(RoomPresets::MOVE_WINDOW);
     c.wait(Duration::from_secs(3));
     assert!(c.did(|| GhostId(107).remove()));
     assert!(c.plugin().mover.paints.is_empty());
@@ -412,7 +414,7 @@ fn stale_preview_cannot_commit_a_new_landing_height() {
     preview(&mut c, &f, (4, 4), 0.);
     start(&mut c);
     pick(&mut c, &f);
-    c.open(RoomPresets::PANEL)
+    c.open(RoomPresets::MOVE_WINDOW)
         .click("Adjust position")
         .slide("X", 1)
         .click("Move here");
@@ -432,7 +434,7 @@ fn movement_is_limited_to_the_ghost_budget_and_excludes_walls() {
     items.push(wall);
     let mut c = room(&items);
     start(&mut c);
-    c.open(RoomPresets::PANEL).click("Stack");
+    c.open(RoomPresets::MOVE_WINDOW).click("Stack");
     c.click_tile((3, 4));
     assert!(c.plugin().mover.selected.is_empty());
     items.remove(200);
@@ -451,14 +453,14 @@ fn toggling_the_stacker_replaces_red_with_a_ghost_and_back() {
     preview(&mut c, &f, (4, 4), 0.);
     start(&mut c);
     pick(&mut c, &f);
-    c.open(RoomPresets::PANEL)
+    c.open(RoomPresets::MOVE_WINDOW)
         .click("Adjust position")
         .slide("X", 1);
     assert!(c.plugin().mover.plan.blocked.contains_key(&f.id));
-    c.open(RoomPresets::PANEL).toggle("Use stacker");
+    c.open(RoomPresets::MOVE_WINDOW).toggle("Use stacker");
     assert_eq!(c.plugin().mover.ghosts.len(), 1);
     assert_eq!(c.plugin().mover.paints[&f.id], Paint::new().hide());
-    c.open(RoomPresets::PANEL).toggle("Use stacker");
+    c.open(RoomPresets::MOVE_WINDOW).toggle("Use stacker");
     assert!(c.did(|| GhostId(107).remove()));
     assert!(c.plugin().mover.plan.blocked.contains_key(&f.id));
     assert!(!c.did(|| helper().move_to((4, 4))));
@@ -477,4 +479,101 @@ fn wide_item_gets_full_coverage_even_when_the_anchor_is_occupied() {
             .unwrap()
     );
     assert!(c.did(|| h.move_to((4, 4))));
+}
+
+#[test]
+fn toolbox_opens_independent_windows_and_preserves_a_copy_name() {
+    let mut c = room(&[]);
+    c.when(|| Wired.can_edit(), true);
+    c.command(":build");
+    assert!(c.is_open(RoomPresets::TOOLBOX));
+    assert!(!c.is_open(RoomPresets::PANEL));
+    assert!(!c.is_open(RoomPresets::MOVE_WINDOW));
+    c.open(RoomPresets::TOOLBOX).click("Copy");
+    assert!(c.is_open(RoomPresets::PANEL));
+    assert!(!c.is_open(RoomPresets::TOOLBOX));
+    c.open(RoomPresets::PANEL)
+        .write("Save name", "Lobby")
+        .click("Select area")
+        .click("All tools");
+    assert!(c.plugin().picker.is_some());
+    c.open(RoomPresets::TOOLBOX).click("Move furniture");
+    assert!(c.is_open(RoomPresets::MOVE_WINDOW));
+    assert!(!c.is_open(RoomPresets::PANEL));
+    assert!(c.plugin().picker.is_none());
+    assert!(!c.open(RoomPresets::MOVE_WINDOW).shows("Save name"));
+    c.open(RoomPresets::MOVE_WINDOW).click("All tools");
+    c.open(RoomPresets::TOOLBOX).click("Paste");
+    assert!(!c.is_open(RoomPresets::MOVE_WINDOW));
+    assert!(!c.plugin().mover.capturing());
+    assert!(c.open(RoomPresets::PANEL).shows("Your saves"));
+    c.command(":copy");
+    assert!(c.open(RoomPresets::PANEL).shows("Save name"));
+    assert_eq!(c.plugin().label, "Lobby");
+    assert!(!c.open(RoomPresets::PANEL).shows("Move furniture"));
+}
+
+#[test]
+fn opening_the_toolbox_does_not_cancel_a_move_preview_but_switching_tools_does() {
+    let f = lamp(7, 3, 4, 0.);
+    let mut c = room(std::slice::from_ref(&f));
+    preview(&mut c, &f, (4, 4), 0.);
+    start(&mut c);
+    pick(&mut c, &f);
+    c.open(RoomPresets::MOVE_WINDOW)
+        .click("Adjust position")
+        .slide("X", 1);
+    c.command(":build");
+    c.wait(Duration::from_secs(3));
+    assert!(c.is_open(RoomPresets::TOOLBOX));
+    assert_eq!(c.plugin().mover.ghosts.len(), 1);
+    assert!(!c.did(|| GhostId(107).remove()));
+    c.command(":paste");
+    assert!(c.did(|| GhostId(107).remove()));
+    assert!(c.open(RoomPresets::PANEL).shows("Your saves"));
+    assert!(!c.is_open(RoomPresets::MOVE_WINDOW));
+    assert!(!c.is_open(RoomPresets::TOOLBOX));
+    assert!(!c.did(|| f.move_to((4, 4))));
+}
+
+#[test]
+fn confirmed_move_keeps_the_mover_in_charge_until_completion() {
+    let f = lamp(7, 3, 4, 0.);
+    let mut c = room(std::slice::from_ref(&f));
+    preview(&mut c, &f, (4, 4), 0.);
+    start(&mut c);
+    pick(&mut c, &f);
+    c.open(RoomPresets::MOVE_WINDOW)
+        .click("Adjust position")
+        .slide("X", 1)
+        .click("Move here");
+    c.say_yes();
+    c.command(":build");
+    assert!(c.open(RoomPresets::TOOLBOX).shows("View move"));
+    c.close(RoomPresets::MOVE_WINDOW);
+    c.command(":paste");
+    c.command(":copy");
+    assert!(!c.is_open(RoomPresets::PANEL));
+    assert!(c.is_open(RoomPresets::MOVE_WINDOW));
+    assert!(c.plugin().mover.running());
+    c.wait(TICK);
+    c.when(|| Furniture.with_id(f.id), Some(lamp(7, 4, 4, 0.)));
+    c.wait(TICK);
+    c.command(":copy");
+    assert!(c.open(RoomPresets::PANEL).shows("Save name"));
+}
+
+#[test]
+fn switching_tools_during_copy_reopens_progress() {
+    let mut c = room(&[lamp(7, 3, 4, 0.)]);
+    c.when(|| Wired.can_edit(), true);
+    c.command(":copyall");
+    c.command(":move");
+    assert!(c.is_open(RoomPresets::PANEL));
+    assert!(!c.is_open(RoomPresets::MOVE_WINDOW));
+    assert!(c.plugin().snapshot.is_some());
+    c.command(":build");
+    c.open(RoomPresets::TOOLBOX).click("View copy");
+    assert!(!c.is_open(RoomPresets::TOOLBOX));
+    assert!(c.open(RoomPresets::PANEL).shows("Cancel copy"));
 }

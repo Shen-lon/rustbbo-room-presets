@@ -124,6 +124,39 @@ impl RoomPresets {
         Ok(info)
     }
 
+    // Only the active tool should own room clicks or ghosts. Keep this
+    // transition out of the redraw loop. Both native windows may be drawn.
+    fn leave_mover(&mut self) {
+        self.mover.leave_window();
+        Self::MOVE_WINDOW.close();
+    }
+
+    fn enter_layouts(&mut self) -> bool {
+        Self::TOOLBOX.close();
+        if self.mover.running() {
+            Chat.notice("Finish the current move first.");
+            Self::MOVE_WINDOW.open();
+            return false;
+        }
+        self.leave_mover();
+        true
+    }
+
+    fn layout_running(&self) -> bool {
+        self.snapshot.is_some()
+            || self.job.is_some()
+            || self.importing.as_ref().is_some_and(|job| job.placing())
+    }
+
+    fn clear_paste_preview(&mut self) {
+        if let Some(mut job) = self.importing.take() {
+            job.clear_ghosts();
+            self.club.cancel();
+            self.library.invalidate();
+        }
+        self.changing_settings = false;
+    }
+
     fn open_import(&mut self, words: &str) -> Result<(), String> {
         let (filename, destination) = preview::command(words)?;
         if filename.is_empty()
@@ -132,8 +165,14 @@ impl RoomPresets {
         {
             return job.request_origin(tile);
         }
-        self.ready_room()?;
-        self.mover.leave_tab();
+        // Browsing saves works outside an editable room, just like the Paste tab.
+        if words.trim().is_empty() && self.importing.is_some() {
+            self.changing_settings = false;
+            return Ok(());
+        }
+        if !words.trim().is_empty() {
+            self.ready_room()?;
+        }
         self.picker = None;
         self.changing_settings = false;
         self.library.invalidate();
@@ -218,7 +257,7 @@ impl RoomPresets {
     fn select_area(&mut self) {
         match self.ready_room() {
             Ok(info) => {
-                self.mover.leave_tab();
+                self.leave_mover();
                 self.changing_settings = false;
                 self.status.clear();
                 self.next_tab = Some("Copy");
@@ -230,7 +269,7 @@ impl RoomPresets {
 
     fn start(&mut self, area: Option<Area>) -> Result<(), String> {
         let info = self.ready_room()?;
-        self.mover.leave_tab();
+        self.leave_mover();
         self.changing_settings = false;
         if let Some(area) = area {
             area.validate(&info)?
@@ -583,6 +622,9 @@ impl RoomPresets {
     /// Open a save, optionally at a specific tile.
     #[command("importpreset")]
     fn import_preset(&mut self, words: String) {
+        if !self.enter_layouts() {
+            return;
+        }
         if let Err(why) = self.open_import(&words) {
             self.notice(why)
         }
@@ -603,7 +645,11 @@ impl RoomPresets {
     /// Open Copy to save furniture and WIRED.
     #[command("copy")]
     fn copy_command(&mut self) {
-        if self.importing.is_none() {
+        if !self.enter_layouts() {
+            return;
+        }
+        if !self.layout_running() {
+            self.clear_paste_preview();
             self.next_tab = Some("Copy");
         }
         Self::PANEL.open();
@@ -612,18 +658,24 @@ impl RoomPresets {
     /// Select and move furniture with a local preview.
     #[command("move")]
     fn move_command(&mut self) {
-        if self.importing.is_none() && self.job.is_none() && self.snapshot.is_none() {
-            self.picker = None;
-            self.changing_settings = false;
-            self.next_tab = Some("Move");
+        Self::TOOLBOX.close();
+        if self.layout_running() {
+            Chat.notice("Finish the current copy or paste first.");
+            Self::PANEL.open();
+            return;
         }
-        Self::PANEL.open();
+        self.picker = None;
+        self.clear_paste_preview();
+        self.library.requested = None;
+        self.next_tab = None;
+        Self::PANEL.close();
+        Self::MOVE_WINDOW.open();
     }
 
-    /// Open Building Tools.
+    /// Choose a building tool.
     #[command("build")]
     fn build_command(&mut self) {
-        Self::PANEL.open();
+        Self::TOOLBOX.open();
     }
 
     /// Cancel a preview or stop moving after the current item.
@@ -632,11 +684,74 @@ impl RoomPresets {
         self.mover.cancel();
     }
 
-    /// Move, copy and paste furniture.
-    #[window("Building Tools", width = 414)]
+    /// Choose a building tool.
+    #[window("Building Tools", width = 266)]
+    fn toolbox(&mut self, ui: &mut Ui) {
+        if self.mover.running() || self.layout_running() {
+            let (action, window) = if self.mover.running() {
+                ("View move", Self::MOVE_WINDOW)
+            } else if self.importing.is_some() {
+                ("View paste", Self::PANEL)
+            } else {
+                ("View copy", Self::PANEL)
+            };
+            ui.text("A job is in progress.").bold();
+            if ui.button(action).clicked() {
+                Self::TOOLBOX.close();
+                window.open();
+            }
+            return;
+        }
+        ui.title("Copy & Paste");
+        ui.text("Save a room or area, or place a saved layout.")
+            .small();
+        ui.grid(2, |ui| {
+            if ui.button("Copy").tip(":copy").clicked() {
+                self.copy_command();
+            }
+            if ui.button("Paste").tip(":paste").clicked() {
+                self.paste_command(String::new());
+            }
+        });
+        ui.title("Furniture");
+        ui.text("Reposition items, stacks or groups.").small();
+        if ui.button("Move furniture").tip(":move").clicked() {
+            self.move_command();
+        }
+    }
+
+    /// Reposition floor furniture.
+    #[window("Furniture Mover", width = 414)]
+    fn move_window(&mut self, ui: &mut Ui) {
+        // The plugin manager can open a window directly, without its command.
+        if self.layout_running() || self.importing.is_some() || self.picker.is_some() {
+            ui.text("Copy & Paste is active.");
+            if !self.layout_running() && ui.button("Switch to Move").clicked() {
+                self.move_command();
+            }
+            if ui.link("Back to Copy & Paste").clicked() {
+                Self::MOVE_WINDOW.close();
+                Self::PANEL.open();
+            }
+            return;
+        }
+        self.mover.view(ui);
+        if !self.mover.running() && ui.link("All tools").clicked() {
+            self.build_command();
+        }
+    }
+
+    /// Save a room or an area and place saved layouts.
+    #[window("Copy & Paste", width = 374)]
     fn panel(&mut self, ui: &mut Ui) {
-        if self.mover.running() {
-            self.mover.view(ui);
+        if self.mover.running() || self.mover.capturing() {
+            ui.text("Furniture Mover is active.");
+            if !self.mover.running() && ui.button("Switch to Copy & Paste").clicked() {
+                self.copy_command();
+            }
+            if ui.link("Back to Move").clicked() {
+                self.move_command();
+            }
             return;
         }
         if self.changing_settings {
@@ -711,12 +826,10 @@ impl RoomPresets {
             ui.open_tab(tab);
         }
         ui.tab("Copy", |ui| {
-            self.mover.leave_tab();
             self.library.invalidate();
             self.copy_view(ui);
         });
         ui.tab("Paste", |ui| {
-            self.mover.leave_tab();
             self.picker = None;
             if let Some(choice) = self.library.view(ui, &self.latest, &self.last)
                 && let Err(why) = choice.and_then(|choice| self.start_paste(choice))
@@ -724,16 +837,14 @@ impl RoomPresets {
                 self.notice(why);
             }
         });
-        ui.tab("Move", |ui| {
-            self.picker = None;
-            self.mover.view(ui);
-        });
         ui.tab("Settings", |ui| {
-            self.mover.leave_tab();
             self.picker = None;
             self.library.invalidate();
             self.preferences(ui);
         });
+        if ui.link("All tools").clicked() {
+            self.build_command();
+        }
     }
 
     /// Show saved layouts or preview one at a tile. Example :paste desk 4 3.
@@ -742,10 +853,12 @@ impl RoomPresets {
         self.import_preset(words);
     }
 
-    /// Open Building Tools.
+    /// Open Copy & Paste.
     #[command("presets")]
     fn open_panel(&mut self) {
-        Self::PANEL.open();
+        if self.enter_layouts() {
+            Self::PANEL.open();
+        }
     }
 
     /// Save a room.
@@ -778,8 +891,10 @@ impl RoomPresets {
     #[command("exportarea")]
     fn export_area(&mut self, words: String) {
         if words.trim().is_empty() {
-            self.select_area();
-            Self::PANEL.open();
+            if self.enter_layouts() {
+                self.select_area();
+                Self::PANEL.open();
+            }
         } else if let Err(why) = Area::parse(&words).and_then(|area| self.start(Some(area))) {
             self.notice(why)
         }

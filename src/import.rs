@@ -303,6 +303,10 @@ impl Import {
         matches!(self.stage, Stage::Preview | Stage::Check | Stage::Ready)
     }
 
+    pub fn placing(&self) -> bool {
+        matches!(self.stage, Stage::Run | Stage::Drop | Stage::Return)
+    }
+
     pub fn clear_ghosts(&mut self) {
         self.ghosts.clear();
     }
@@ -1318,7 +1322,7 @@ impl Import {
             ui.text(&self.message);
         }
         let mut back = false;
-        if !matches!(self.stage, Stage::Run | Stage::Drop | Stage::Return) {
+        if !self.placing() {
             ui.row(|ui| {
                 back = ui.link("Back").clicked();
                 if self.can_change_source() && ui.link("Paste settings").clicked() {

@@ -4,9 +4,18 @@ By **-Shenlon**. Move a selection with a live preview, copy part or all of a roo
 
 ## Install
 
-Version 1.0.0 uses the plugin API from [Rustbbo 1.1.7](https://github.com/michyaraque/rustbbo/commit/15526b93e9202a13b0f01126b284fc34ca297044). Close Rustbbo, place `building-tools.plugin` in its `plugins` folder, and enable **Building Tools** under **Installed** after reviewing its permissions. Type `:build` to open it.
+Version 1.1.0 uses the plugin API from [Rustbbo 1.1.7](https://github.com/michyaraque/rustbbo/commit/15526b93e9202a13b0f01126b284fc34ca297044). Close Rustbbo, place `building-tools.plugin` in its `plugins` folder, and enable **Building Tools** under **Installed** after reviewing its permissions. Type `:build` to open the toolbox.
 
-### Upgrading from Copy-Pasting
+If you have Building Tools 1.0.0, replace only `building-tools.plugin`. Your saves and settings stay in place.
+
+## Toolbox
+
+- **Copy** and **Paste** open the **Copy & Paste** window with its own Settings tab. Use `:copy` or `:paste` to go straight to the tab you want.
+- **Move furniture** opens the separate **Furniture Mover** window. Type `:move` to open it directly.
+- **All tools** or `:build` reopens the small toolbox. Opening it leaves your selection alone. Switching to a different tool clears an unfinished preview and restores hidden furniture. The toolbox shows a progress button while a confirmed job is running.
+
+
+## Upgrading from Copy-Pasting
 
 Close Rustbbo first. Move only `room-presets-ghost-test.plugin` out of the plugins folder so the two plugins won't compete for commands. Keep your original data and settings. Rustbbo uses the filename to find them.
 
@@ -26,7 +35,7 @@ Close Rustbbo first. Move only `room-presets-ghost-test.plugin` out of the plugi
 
 **Use stacker** selects a suitable existing stack tile you own or a club tile in your own room. **Pick stack tile** lets you change it. Keep the helper outside the group and destination. The plugin returns it after moving. Z adjusts the original heights as a group, with 0.10 steps on the side buttons. **Flatten** sets every piece to the lowest selected height plus Z. You can preview before selecting a helper.
 
-**Escape** or `:abortmove` cancels a preview. Switching tabs clears the preview too. Closing the window clears it after a short delay. Once confirmed, **Stop moving** finishes the current request and returns the stacker. Closing the window alone does not stop a confirmed move. If an item changes, fails to arrive or lands at an unexpected height, the plugin stops the remaining moves. Completed moves stay in place. Check the room and helper if interrupted.
+**Escape** or `:abortmove` cancels a preview. Switching to Copy & Paste clears the preview too. Closing the window clears it after a short delay. Once confirmed, **Stop moving** finishes the current request and returns the stacker. Closing the window alone does not stop a confirmed move. If an item changes, fails to arrive or lands at an unexpected height, the plugin stops the remaining moves. Completed moves stay in place. Check the room and helper if interrupted.
 
 ## Copy
 
@@ -81,8 +90,8 @@ BC matches are cached per hotel for six hours. A missing item is cached for ten 
 
 | Command | Action |
 | --- | --- |
-| `:build` | Open Building Tools |
-| `:move` | Start a move |
+| `:build` | Open the toolbox |
+| `:move` | Open Furniture Mover |
 | `:abortmove` | Cancel a preview or stop moving |
 | `:copy` | Open Copy |
 | `:copyall` | Save the whole room |

@@ -954,3 +954,38 @@ fn skipped_variable_cannot_retarget_an_effect_to_an_existing_same_name_variable(
     );
     assert!(!c.done().iter().any(|v| v.contains("UpdateAction")));
 }
+
+#[test]
+fn unconfirmed_paste_releases_its_ghosts_and_clicks_when_switching_to_move() {
+    let mut c = room(lamp(), &["lamp"]);
+    c.when(|| Pointer.tile(), Some((3, 4).into()));
+    given_lamp(&mut c, 905, (3, 4), Direction::North, 0, 0.);
+    load(&mut c);
+    c.command(":build");
+    assert!(c.plugin().importing.is_some());
+    c.open(RoomPresets::TOOLBOX).click("Move furniture");
+    assert!(c.did(|| GhostId(905).remove()));
+    assert!(!c.is_open(RoomPresets::PANEL));
+    assert!(c.plugin().importing.is_none());
+    assert!(c.is_open(RoomPresets::MOVE_WINDOW));
+    no_live_changes(&c);
+}
+
+#[test]
+fn confirmed_paste_keeps_its_progress_window_when_move_is_requested() {
+    let mut c = room(lamp(), &["lamp"]);
+    load(&mut c);
+    c.click_tile((3, 4));
+    c.wait(Duration::from_secs(1));
+    c.open(RoomPresets::PANEL).click("Paste here");
+    c.say_yes();
+    c.close(RoomPresets::PANEL);
+    c.command(":move");
+    assert!(!c.is_open(RoomPresets::MOVE_WINDOW));
+    assert!(c.is_open(RoomPresets::PANEL));
+    assert!(c.plugin().importing.as_ref().unwrap().placing());
+    c.command(":build");
+    c.open(RoomPresets::TOOLBOX).click("View paste");
+    assert!(!c.is_open(RoomPresets::TOOLBOX));
+    assert!(c.open(RoomPresets::PANEL).shows("Pasting"));
+}

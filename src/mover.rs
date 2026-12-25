@@ -78,7 +78,7 @@ impl Mover {
         self.clear_visuals();
         *self = Self::default();
     }
-    pub fn leave_tab(&mut self) {
+    pub fn leave_window(&mut self) {
         if !self.running() && self.seen.is_some() {
             self.reset();
             self.seen = None;
@@ -458,7 +458,7 @@ impl Mover {
             .seen
             .is_some_and(|t| Clock.open_for().saturating_sub(t) > Duration::from_secs(2))
         {
-            self.leave_tab();
+            self.leave_window();
             return;
         }
         if self.mode.preview() {
