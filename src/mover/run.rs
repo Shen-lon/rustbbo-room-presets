@@ -100,7 +100,7 @@ impl Run {
         if let Some(deadline) = self.waiting {
             if f.tile == Some(step.tile)
                 && f.direction == before.direction
-                && placement::at_height(f.height, step.height)
+                && super::same_level(f.height, step.height)
             {
                 self.waiting = None;
                 self.done += 1;
@@ -122,7 +122,7 @@ impl Run {
         }
         if f.tile != before.tile
             || f.direction != before.direction
-            || !placement::at_height(f.height, before.height)
+            || !super::same_level(f.height, before.height)
             || f.state != before.state
         {
             return Err(format!(

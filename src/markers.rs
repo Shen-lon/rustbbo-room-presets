@@ -11,16 +11,22 @@ struct Height {
     screen_y: f32,
 }
 
-pub fn draw(over: &mut Overlay, items: &[Place], origin: Tile, base: f32) {
+// A change of one tile in Z projects to 32 pixels at normal zoom.
+// The client mirrors both coordinates, including vertical displacements.
+pub(crate) fn pixel_unit() -> i32 {
     let unit = match Camera.zoom() {
-        Zoom::Half => 16.0,
-        Zoom::Double => 64.0,
-        Zoom::Four => 128.0,
-        Zoom::Eight => 256.0,
-        Zoom::Sixteen => 512.0,
-        _ => 32.0,
+        Zoom::Half => 16,
+        Zoom::Double => 64,
+        Zoom::Four => 128,
+        Zoom::Eight => 256,
+        Zoom::Sixteen => 512,
+        _ => 32,
     };
-    let unit = if Camera.is_mirrored() { -unit } else { unit };
+    if Camera.is_mirrored() { -unit } else { unit }
+}
+
+pub fn draw(over: &mut Overlay, items: &[Place], origin: Tile, base: f32) {
+    let unit = pixel_unit() as f32;
     let mut stacks = BTreeMap::new();
     let mut positions = Vec::with_capacity(items.len());
     for item in items {

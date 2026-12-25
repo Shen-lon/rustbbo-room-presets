@@ -41,6 +41,7 @@ fn room(items: &[Furni]) -> Client<RoomPresets> {
         }),
     );
     c.when(|| Camera.is_mirrored(), false);
+    c.when(|| Camera.zoom(), Zoom::Normal);
     c.when(|| Furniture.all(), items.to_vec());
     for f in items {
         c.when(|| Furniture.with_id(f.id), Some(f.clone()));
@@ -290,6 +291,7 @@ fn rectangle_and_axis_follow_are_local_and_escape_restores_the_originals() {
     assert!(c.click_tile((3, 4)).is_cancelled());
     assert_eq!(c.plugin().mover.selected.len(), 2);
     c.open(RoomPresets::MOVE_WINDOW).click("Adjust position");
+    c.click_tile((3, 4));
     c.click_tile((5, 4));
     c.when(|| Pointer.tile(), Some((6, 7).into()));
     c.wait(TICK);
@@ -427,9 +429,9 @@ fn stale_preview_cannot_commit_a_new_landing_height() {
 }
 
 #[test]
-fn movement_is_limited_to_the_ghost_budget_and_excludes_walls() {
-    let mut items: Vec<_> = (1..=201).map(|id| lamp(id, 3, 4, 0.)).collect();
-    let mut wall = lamp(202, 3, 4, 0.);
+fn movement_bounds_selection_by_overlay_capacity_and_excludes_walls() {
+    let mut items: Vec<_> = (1..=301).map(|id| lamp(id, 3, 4, 0.)).collect();
+    let mut wall = lamp(302, 3, 4, 0.);
     wall.id.on_wall = true;
     items.push(wall);
     let mut c = room(&items);
@@ -437,10 +439,10 @@ fn movement_is_limited_to_the_ghost_budget_and_excludes_walls() {
     c.open(RoomPresets::MOVE_WINDOW).click("Stack");
     c.click_tile((3, 4));
     assert!(c.plugin().mover.selected.is_empty());
-    items.remove(200);
+    items.remove(300);
     c.when(|| Furniture.all(), items);
     c.click_tile((3, 4));
-    assert_eq!(c.plugin().mover.selected.len(), 200);
+    assert_eq!(c.plugin().mover.selected.len(), 300);
     assert!(c.plugin().mover.selected.keys().all(|id| !id.on_wall));
 }
 
@@ -576,4 +578,356 @@ fn switching_tools_during_copy_reopens_progress() {
     c.open(RoomPresets::TOOLBOX).click("View copy");
     assert!(!c.is_open(RoomPresets::TOOLBOX));
     assert!(c.open(RoomPresets::PANEL).shows("Cancel copy"));
+}
+
+// Image offsets reported by the SDK are relative to the live stack at
+// the anchor, with the bottom of the image four pixels above the anchor.
+fn key(c: &mut Client<RoomPresets>, file: &str) -> (Tile, i32, i32) {
+    use plugins::overlay::{Anchor, Drawing};
+    c.drawn()
+        .into_iter()
+        .find_map(|m| match (m.at, m.drawing) {
+            (Anchor::Tile(tile), Drawing::Image(img)) if img.file() == file => {
+                Some((tile, m.right, m.down - 18))
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("Missing {file}"))
+}
+
+#[test]
+fn adjust_follows_pointer_immediately_until_pinned_and_does_not_move_real_items() {
+    let items = [lamp(1, 3, 4, 0.), lamp(2, 4, 4, 0.)];
+    let mut c = room(&items);
+    preview(&mut c, &items[0], (7, 6), 0.);
+    preview(&mut c, &items[1], (8, 6), 0.);
+    start(&mut c);
+    for f in &items {
+        pick(&mut c, f);
+    }
+    c.when(|| Pointer.tile(), Some((7, 6).into()));
+    c.open(RoomPresets::MOVE_WINDOW).click("Adjust position");
+    c.wait(TICK);
+    assert_eq!(c.plugin().mover.mode, Mode::Aim);
+    assert_eq!(c.plugin().mover.ghosts.len(), 2);
+    assert_eq!(c.plugin().mover.offset.x, 4);
+    assert_eq!(c.plugin().mover.offset.y, 2);
+    assert!(c.click_tile((7, 6)).is_cancelled());
+    c.when(|| Pointer.tile(), Some((10, 7).into()));
+    c.wait(TICK);
+    assert_eq!(c.plugin().mover.offset.x, 4);
+    assert_eq!(key(&mut c, "key-x.png").0, Tile::from((7, 6)));
+    c.open(RoomPresets::MOVE_WINDOW).click("Pick destination");
+    c.wait(TICK);
+    assert_eq!(c.plugin().mover.offset.x, 7);
+    c.open(RoomPresets::MOVE_WINDOW).click("Pin preview");
+    assert_eq!(c.plugin().mover.mode, Mode::Adjust);
+    assert!(!c.done().iter().any(|a| a.contains("Furniture.move_to")));
+}
+
+#[test]
+fn raised_buttons_share_the_selected_plane_at_all_zoom_levels_without_painting_the_controls() {
+    use plugins::overlay::Drawing;
+    let f = lamp(11, 10, 10, 7.5);
+    let mut c = room(std::slice::from_ref(&f));
+    c.when(|| Room.height((10, 10)), Some(9.));
+    c.when(|| Room.height((12, 10)), Some(9.));
+    c.when(|| Room.height((10, 12)), Some(0.));
+    start(&mut c);
+    pick(&mut c, &f);
+    c.open(RoomPresets::MOVE_WINDOW)
+        .click("Adjust position")
+        .toggle("Use stacker");
+    for (zoom, pixels) in [
+        (Zoom::Half, 16),
+        (Zoom::Normal, 32),
+        (Zoom::Double, 64),
+        (Zoom::Four, 128),
+        (Zoom::Eight, 256),
+        (Zoom::Sixteen, 512),
+    ] {
+        c.when(|| Camera.zoom(), zoom);
+        for mirrored in [true, false] {
+            c.when(|| Camera.is_mirrored(), mirrored);
+            let u = if mirrored { -pixels } else { pixels };
+            let base = u * 3 / 2;
+            let unit = if pixels == 512 { u / 2 } else { u };
+            let at = Tile::from((10, 10));
+            assert_eq!(key(&mut c, "key-x.png"), (at, 2 * unit, base + unit));
+            assert_eq!(key(&mut c, "key-y.png"), (at, -2 * unit, base + unit));
+            assert_eq!(key(&mut c, "key-z.png"), (at, 0, base - 2 * unit));
+            let marks = c.drawn();
+            assert!(marks.len() < 300);
+            assert!(
+                marks
+                    .iter()
+                    .all(|m| !matches!(m.drawing, Drawing::Line { .. }))
+            );
+        }
+    }
+}
+
+#[test]
+fn elevated_y_button_grabs_the_floor_behind_it_and_tracks_one_axis_on_steps() {
+    let f = lamp(11, 9, 9, 4.);
+    let mut c = room(std::slice::from_ref(&f));
+    c.when(|| Room.height((9, 9)), Some(5.));
+    preview(&mut c, &f, (9, 10), 4.);
+    start(&mut c);
+    pick(&mut c, &f);
+    c.open(RoomPresets::MOVE_WINDOW)
+        .click("Adjust position")
+        .toggle("Use stacker");
+    // The projected Y control is (9,11,4), seen over (5,7,0).
+    c.click_tile((5, 7));
+    assert!(matches!(c.plugin().mover.mode, Mode::Axis(1, ..)));
+    assert_eq!(key(&mut c, "key-y-down.png").0, Tile::from((9, 9)));
+    c.when(|| Room.floor_height((6, 9)), Some(1.));
+    c.when(|| Pointer.tile(), Some((6, 9).into()));
+    c.wait(TICK);
+    assert_eq!(c.plugin().mover.offset.x, 0);
+    assert_eq!(c.plugin().mover.offset.y, 1);
+    c.click_tile((6, 9));
+    assert_eq!(c.plugin().mover.mode, Mode::Adjust);
+    assert_eq!(key(&mut c, "key-y.png"), (Tile::from((9, 10)), -64, -96));
+}
+
+#[test]
+fn z_adjustments_follow_ghost_height_instead_of_the_live_stack() {
+    let f = lamp(11, 8, 8, 1.);
+    let mut c = room(std::slice::from_ref(&f));
+    c.when(|| Room.height((8, 8)), Some(4.));
+    preview(&mut c, &f, (8, 8), 3.25);
+    start(&mut c);
+    pick(&mut c, &f);
+    c.open(RoomPresets::MOVE_WINDOW)
+        .click("Adjust position")
+        .toggle("Use stacker")
+        .slide("Z", 2.25);
+    assert_eq!(key(&mut c, "key-x.png").2, 56);
+    assert_eq!(key(&mut c, "key-y.png").2, 56);
+    assert_eq!(key(&mut c, "key-z.png").2, -40);
+    c.click_tile((3, 3));
+    assert!(matches!(c.plugin().mover.mode, Mode::Axis(2, ..)));
+    assert_eq!(key(&mut c, "key-z-down.png").2, -40);
+    c.click_tile((2, 2));
+    assert_eq!(c.plugin().mover.offset.cm, 325);
+    assert_eq!(key(&mut c, "key-z.png").2, -72);
+}
+
+#[test]
+fn signed_offsets_accept_centimetres_and_sync_with_arrow_keys() {
+    let f = lamp(4, 5, 6, 1.);
+    let mut c = room(&[f.clone(), helper()]);
+    preview(&mut c, &f, (5, 6), 1.01);
+    start(&mut c);
+    pick(&mut c, &f);
+    c.open(RoomPresets::MOVE_WINDOW)
+        .click("Adjust position")
+        .toggle("Use stacker")
+        .click("+");
+    assert_eq!(c.plugin().mover.offset.cm, 1);
+    assert_eq!(c.plugin().mover.plan.moves[0].height, 1.01);
+    c.open(RoomPresets::MOVE_WINDOW)
+        .write("Z offset", "-0,01")
+        .write("X offset", "-2")
+        .write("Y offset", "+3");
+    let step = &c.plugin().mover.plan.moves[0];
+    assert_eq!(step.tile, Tile::from((3, 9)));
+    assert_eq!(step.height, 0.99);
+    c.open(RoomPresets::MOVE_WINDOW).click("-");
+    assert_eq!(c.plugin().mover.offset.cm, -2);
+    c.press(Key::Right);
+    c.press(Key::Up);
+    c.press(Key::PageUp);
+    let offset = c.plugin().mover.offset;
+    assert_eq!((offset.x, offset.y, offset.cm), (-1, 2, -1));
+    c.press(Key::PageDown);
+    c.press(Key::Left);
+    c.press(Key::Down);
+    let offset = c.plugin().mover.offset;
+    assert_eq!((offset.x, offset.y, offset.cm), (-2, 3, -2));
+    assert!(!c.done().iter().any(|a| a.contains("Furniture.move_to")));
+}
+
+#[test]
+fn typing_invalid_or_partial_offsets_never_commits_a_stale_move() {
+    let f = lamp(4, 5, 6, 1.);
+    let mut c = room(&[f.clone(), helper()]);
+    preview(&mut c, &f, (5, 6), 1.75);
+    start(&mut c);
+    pick(&mut c, &f);
+    c.open(RoomPresets::MOVE_WINDOW)
+        .click("Adjust position")
+        .toggle("Use stacker")
+        .write("Z offset", ".75");
+    for invalid in ["-", "0.001", "0e1", "80.01", "12..1", "-81"] {
+        c.open(RoomPresets::MOVE_WINDOW).write("Z offset", invalid);
+        assert!(c.open(RoomPresets::MOVE_WINDOW).shows("Z accepts"));
+        assert_eq!(c.plugin().mover.offset.cm, 75);
+    }
+    c.open(RoomPresets::MOVE_WINDOW)
+        .write("Z offset", "1.04")
+        .write("X offset", "2.5");
+    assert!(c.open(RoomPresets::MOVE_WINDOW).shows("whole number"));
+    c.open(RoomPresets::MOVE_WINDOW).write("X offset", "2");
+    assert_eq!(c.plugin().mover.offset.cm, 104);
+    assert_eq!(c.plugin().mover.offset.x, 2);
+    assert!(!c.plugin().mover.running());
+    assert!(c.question().is_none());
+}
+
+#[test]
+fn z_only_move_waits_for_the_actual_one_centimetre_room_update() {
+    let f = lamp(4, 5, 6, 1.);
+    let mut c = room(std::slice::from_ref(&f));
+    let selected = sel(&[f]);
+    let steps = [plan::Step {
+        id: 4.into(),
+        tile: (5, 6).into(),
+        height: 1.01,
+    }];
+    let mut r = Run::new(1, None).unwrap();
+    let t = Terrain::default();
+    assert!(r.tick(&selected, &steps, &t).is_none());
+    assert!(r.tick(&selected, &steps, &t).is_none());
+    assert_eq!(r.done, 0);
+    c.when(|| Furniture.with_id(4.into()), Some(lamp(4, 5, 6, 1.01)));
+    assert!(r.tick(&selected, &steps, &t).is_some());
+    assert_eq!(r.done, 1);
+}
+
+fn painted(c: &mut Client<RoomPresets>) -> BTreeMap<Tile, Color> {
+    use plugins::overlay::{Anchor, Drawing};
+    c.drawn()
+        .into_iter()
+        .filter_map(|m| match (m.at, m.drawing) {
+            (Anchor::Tile(t), Drawing::Tile { color }) => Some((t, color)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn marks_only_the_original_rotated_footprint_and_cleans_on_escape() {
+    let mut f = lamp(7, 3, 4, 0.);
+    f.direction = Direction::East;
+    f.class.width = 2;
+    let mut c = room(std::slice::from_ref(&f));
+    preview(&mut c, &f, (6, 4), 0.);
+    start(&mut c);
+    pick(&mut c, &f);
+    c.open(RoomPresets::MOVE_WINDOW)
+        .click("Adjust position")
+        .write("X offset", "3");
+    let tiles = painted(&mut c);
+    assert_eq!(
+        tiles.keys().copied().collect::<Vec<_>>(),
+        vec![Tile::from((3, 4)), Tile::from((3, 5))]
+    );
+    assert!(tiles.values().all(|v| *v == Color::rgb(183, 132, 255)));
+    c.press(Key::Escape);
+    assert!(painted(&mut c).is_empty());
+}
+
+#[test]
+fn ghost_overflow_marks_destinations_and_keeps_source_tiles_at_max_zoom() {
+    let items: Vec<_> = (0..300)
+        .map(|id| lamp(id + 1, 3 + id % 15, 4 + id / 15, 0.))
+        .collect();
+    let mut c = room(&items);
+    c.change_room(|r| {
+        r.width = 44;
+        r.length = 32;
+    });
+    c.when(|| Camera.zoom(), Zoom::Sixteen);
+    for f in &items {
+        let p = f.tile.unwrap();
+        preview(&mut c, f, (p.x + 16, p.y), 0.);
+    }
+    start(&mut c);
+    c.open(RoomPresets::MOVE_WINDOW).click("Area");
+    c.click_tile((3, 4));
+    c.click_tile((17, 23));
+    assert_eq!(c.plugin().mover.selected.len(), 300);
+    c.open(RoomPresets::MOVE_WINDOW)
+        .click("Adjust position")
+        .toggle("Use stacker")
+        .write("X offset", "16");
+    assert_eq!(c.plugin().mover.plan.moves.len(), 300);
+    assert_eq!(c.plugin().mover.ghosts.len(), 200);
+    let tiles = painted(&mut c);
+    assert_eq!(
+        tiles
+            .values()
+            .filter(|v| **v == Color::rgb(183, 132, 255))
+            .count(),
+        300
+    );
+    assert_eq!(
+        tiles
+            .values()
+            .filter(|v| **v == Color::rgb(255, 224, 85))
+            .count(),
+        100
+    );
+    assert!(c.drawn().len() <= 500);
+    c.press(Key::Escape);
+    assert!(c.plugin().mover.paints.is_empty());
+    assert!(painted(&mut c).is_empty());
+}
+
+#[test]
+fn include_and_exclude_can_refine_an_existing_area_without_losing_the_group() {
+    let mut a = lamp(1, 3, 3, 0.);
+    a.class.code = "wf_trg_enter".into();
+    let mut b = lamp(2, 3, 4, 0.);
+    b.class.code = "wf_act_move".into();
+    let mut d = lamp(3, 3, 5, 0.);
+    d.class.code = "chair_norja*4".into();
+    let mut c = room(&[a.clone(), b.clone(), d.clone()]);
+    start(&mut c);
+    c.open(RoomPresets::MOVE_WINDOW).click("Area");
+    c.click_tile((3, 3));
+    c.click_tile((3, 5));
+    assert_eq!(c.plugin().mover.selected.len(), 3);
+    c.open(RoomPresets::MOVE_WINDOW)
+        .click("Filter by class")
+        .write("Include", "WF_*, chair_norja*3")
+        .write("Exclude", "wf_trg_*");
+    assert_eq!(c.plugin().mover.selected.len(), 1);
+    assert!(c.plugin().mover.selected.contains_key(&b.id));
+    assert_eq!(painted(&mut c).len(), 1);
+    c.open(RoomPresets::MOVE_WINDOW)
+        .write("Include", "chair_norja*4");
+    assert!(c.plugin().mover.selected.contains_key(&d.id));
+    c.open(RoomPresets::MOVE_WINDOW).click("Clear filters");
+    assert_eq!(c.plugin().mover.selected.len(), 3);
+    assert_eq!(painted(&mut c).len(), 3);
+}
+
+#[test]
+fn picking_classes_from_room_items_does_not_select_them() {
+    let a = lamp(1, 3, 3, 0.);
+    let mut b = lamp(2, 3, 3, 1.);
+    b.class.code = "table".into();
+    let mut c = room(&[a.clone(), b.clone()]);
+    start(&mut c);
+    c.open(RoomPresets::MOVE_WINDOW)
+        .click("Filter by class")
+        .click("Pick to include");
+    pick(&mut c, &a);
+    assert!(c.plugin().mover.selected.is_empty());
+    c.open(RoomPresets::MOVE_WINDOW).click("Pick to exclude");
+    pick(&mut c, &b);
+    pick(&mut c, &b);
+    assert!(c.plugin().mover.selected.is_empty());
+    c.open(RoomPresets::MOVE_WINDOW).click("Stack");
+    c.click_tile((3, 3));
+    assert_eq!(c.plugin().mover.selected.len(), 1);
+    assert!(c.plugin().mover.selected.contains_key(&a.id));
+    c.open(RoomPresets::MOVE_WINDOW).write("Include", "");
+    assert_eq!(c.plugin().mover.selected.len(), 1);
+    c.open(RoomPresets::MOVE_WINDOW).click("Clear filters");
+    assert_eq!(c.plugin().mover.selected.len(), 2);
 }

@@ -4,9 +4,9 @@ By **-Shenlon**. Move a selection with a live preview, copy part or all of a roo
 
 ## Install
 
-Version 1.1.0 uses the plugin API from [Rustbbo 1.1.7](https://github.com/michyaraque/rustbbo/commit/15526b93e9202a13b0f01126b284fc34ca297044). Close Rustbbo, place `building-tools.plugin` in its `plugins` folder, and enable **Building Tools** under **Installed** after reviewing its permissions. Type `:build` to open the toolbox.
+Version 1.1.1 uses the plugin API from [Rustbbo 1.1.7](https://github.com/michyaraque/rustbbo/commit/15526b93e9202a13b0f01126b284fc34ca297044). Close Rustbbo, place `building-tools.plugin` in its `plugins` folder, and enable **Building Tools** under **Installed** after reviewing its permissions. Type `:build` to open the toolbox.
 
-If you have Building Tools 1.0.0, replace only `building-tools.plugin`. Your saves and settings stay in place.
+If you already have Building Tools, replace only `building-tools.plugin`. Your saves and settings stay in place.
 
 ## Toolbox
 
@@ -25,15 +25,27 @@ Close Rustbbo first. Move only `room-presets-ghost-test.plugin` out of the plugi
 
 ## Move
 
-1. Type `:move` in a room you can edit. **Items** toggles single pieces, **Stack** toggles all furniture anchored on a tile, and **Area** takes two opposite corners. Combine selections up to 200 floor items.
-2. Select **Adjust position**. Drag the X or Y slider, tap the arrows beside it for one-tile steps, or click a destination. **Pick destination** follows the pointer until the next click. The group pivots around the selected tile nearest the back of the room.
-3. For an axis in the room, click a coloured arrow to grab it, point to preview, then click to lock it. Orange is X, green is Y and blue is Z. Rustbbo 1.1.7 sends plugins room clicks and hover positions. Continuous press-and-drag is available in the panel.
-4. Check the preview. Translucent copies show where the move will land. Other people still see the originals. Red items stay in their original positions and are excluded from the move.
+1. Type `:move` in a room you can edit. **Items** toggles single pieces, **Stack** toggles all furniture anchored on a tile, and **Area** takes two opposite corners. Combine selections up to 300 floor items. **Filter by class** lets you narrow the selection before or after picking items.
+2. Choose **Adjust position** and point at a tile. The group follows your pointer immediately. Click once to pin the preview, or use **Pin preview** in the window. **Pick destination** starts following the pointer again.
+3. Click a raised **X** or **Y** button to adjust one axis. **Z** appears with **Use stacker**. Point, then click to pin the preview again. All controls share the preview height. If a button is over a wall or beyond the floor, use the sliders, number fields or keys below.
+4. Check the preview. Translucent copies show where the move will land. Other people still see the originals. Purple tiles mark the starting positions. Red items stay in place and are excluded. Rustbbo displays up to 200 moving ghosts. Yellow marks the destinations of additional pieces. The preview prioritizes one square per item before filling the rest of large footprints.
 5. Press **Move here** and confirm. The plugin moves one existing room ID at a time, waiting for confirmation before continuing. This preserves the IDs used by WIRED. Moving real furniture can activate room logic.
+
+### Class filters
+
+Use **Pick to include** or **Pick to exclude** and click a floor item to copy its class name without selecting it. You can also type class names separated by commas. An empty Include field allows all classes. Matching ignores capitalization. A trailing `*` matches a prefix, so including `wf_*` and excluding `wf_trg_*` selects WIRED without the triggers. A name like `chair_norja*4` matches only that variant. Exclusions take priority. **Hide filter** keeps it active. **Clear filters** restores the original selection.
+
+### Precise movement
+
+- Type signed offsets in the X, Y and Z fields. X and Y use whole tiles. Z accepts two decimal places with either a point or a comma. Offsets are relative to the original selection.
+- Left and right change X. Up and down change Y. With a stacker enabled, Page Up and Page Down or the + and - buttons change Z by 0.01. Leave the input field before using keyboard shortcuts. The arrow keys adjust the preview only.
+- Rustbbo 1.1.7 provides floor tile positions for the pointer and identifies walls without giving their coordinates. The in-room Z control uses tile movement for coarse adjustments.
+
+### Stacking
 
 **Natural stacking** uses room heights, blocked-tile flags and rotated footprints. Enable the plugin before entering for the best predictions. Furniture shapes help estimate the next height as a stack moves. Dynamic states and hotel rules can still change the result. Without a stacker, **Flatten** keeps the first reachable landing height and marks pieces that would land at a different height red.
 
-**Use stacker** selects a suitable existing stack tile you own or a club tile in your own room. **Pick stack tile** lets you change it. Keep the helper outside the group and destination. The plugin returns it after moving. Z adjusts the original heights as a group, with 0.10 steps on the side buttons. **Flatten** sets every piece to the lowest selected height plus Z. You can preview before selecting a helper.
+**Use stacker** selects a suitable existing stack tile you own or a club tile in your own room. **Pick stack tile** lets you change it. Keep the helper outside the group and destination. The plugin returns it after moving. Z adjusts the original heights as a group in steps of 0.01 on the side buttons. **Flatten** sets every piece to the lowest selected height plus Z. You can preview before selecting a helper.
 
 **Escape** or `:abortmove` cancels a preview. Switching to Copy & Paste clears the preview too. Closing the window clears it after a short delay. Once confirmed, **Stop moving** finishes the current request and returns the stacker. Closing the window alone does not stop a confirmed move. If an item changes, fails to arrive or lands at an unexpected height, the plugin stops the remaining moves. Completed moves stay in place. Check the room and helper if interrupted.
 

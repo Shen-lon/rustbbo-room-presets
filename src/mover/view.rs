@@ -1,11 +1,9 @@
 use super::*;
-const AXES: [(&str, Color); 3] = [
-    ("X", Color::rgb(252, 166, 63)),
-    ("Y", Color::rgb(71, 222, 145)),
-    ("Z", CYAN),
-];
+const AXES: [&str; 3] = ["X", "Y", "Z"];
 const INK: Color = Color::rgb(15, 42, 55);
 const WARNING: Color = Color::rgb(157, 35, 37);
+const SOURCE: Color = Color::rgb(183, 132, 255);
+const DESTINATION: Color = Color::rgb(255, 224, 85);
 
 fn label(f: &Furni) -> &str {
     if f.class.name.is_empty() {
@@ -16,28 +14,38 @@ fn label(f: &Furni) -> &str {
 }
 
 impl Mover {
-    pub(super) fn handles(&self) -> Vec<(usize, Tile)> {
-        let Some(pivot) = self.pivot() else {
-            return Vec::new();
-        };
-        let p = self.offset.to(pivot);
-        let mut handles = Vec::new();
-        for (i, (dx, dy)) in [(1, 0), (0, 1), (-1, -1)].into_iter().enumerate() {
-            if i == 2 && !self.offset.stack {
-                break;
-            }
-            for n in [2, -2, 1, -1] {
-                let t = Tile {
-                    x: p.x + dx * n,
-                    y: p.y + dy * n,
-                };
-                if Room.floor_height(t).is_some() {
-                    handles.push((i, t));
+    fn draw_positions(&self, over: &mut Overlay) {
+        // Reserve every source anchor and every destination without a
+        // ghost first, then fill the rest of the rotated footprints.
+        let mut tiles = BTreeMap::new();
+        for f in self.selected.values() {
+            tiles.insert(f.tile.unwrap(), (SOURCE, 46));
+        }
+        for step in self.plan.moves.iter().skip(GHOSTS) {
+            tiles.insert(step.tile, (DESTINATION, 68));
+        }
+        for &id in self.plan.blocked.keys() {
+            tiles.insert(self.selected[&id].tile.unwrap(), (RED, 42));
+        }
+        for step in self.plan.moves.iter().skip(GHOSTS) {
+            for tile in plan::footprint(&self.selected[&step.id], step.tile) {
+                if tiles.len() >= 400 {
                     break;
                 }
+                tiles.entry(tile).or_insert((DESTINATION, 68));
             }
         }
-        handles
+        for f in self.selected.values() {
+            for tile in plan::footprint(f, f.tile.unwrap()) {
+                if tiles.len() >= 400 {
+                    break;
+                }
+                tiles.entry(tile).or_insert((SOURCE, 46));
+            }
+        }
+        for (tile, (colour, opacity)) in tiles {
+            over.tile(tile).paint(colour).opacity(opacity);
+        }
     }
 
     pub fn draw(&self, over: &mut Overlay) {
@@ -49,42 +57,11 @@ impl Mover {
             Area::between(start, t).draw(over);
             over.tile(start).text("1").background(INK);
         }
-        if !self.mode.preview() {
-            return;
-        }
-        if let Some(p) = self.pivot() {
-            let p = self.offset.to(p);
-            for (i, t) in self.handles() {
-                let (_, color) = AXES[i];
-                let active = matches!(self.mode,Mode::Axis(n,..) if n==i);
-                let width = if active { 5 } else { 3 };
-                over.tile(p).line_to(t).color(INK).width(width + 2);
-                over.tile(p).line_to(t).color(color).width(width);
-                over.tile(t)
-                    .paint(color)
-                    .opacity(if active { 85 } else { 43 });
-                // The arrows point outwards, including in mirrored rooms.
-                let right = (t.x - p.x > t.y - p.y) != Camera.is_mirrored();
-                let down = t.x + t.y > p.x + p.y;
-                let arrow = match (i, down, right) {
-                    (0, true, true) => image!("x-dr.png"),
-                    (0, true, false) => image!("x-dl.png"),
-                    (0, false, true) => image!("x-ur.png"),
-                    (0, false, false) => image!("x-ul.png"),
-                    (1, true, true) => image!("y-dr.png"),
-                    (1, true, false) => image!("y-dl.png"),
-                    (1, false, true) => image!("y-ur.png"),
-                    (1, false, false) => image!("y-ul.png"),
-                    (_, true, _) => image!("z-d.png"),
-                    _ => image!("z-u.png"),
-                };
-                over.tile(t).image(arrow).moved(0, 22);
-            }
-        }
-        for &id in self.plan.blocked.keys() {
-            if let Some(t) = self.selected[&id].tile {
-                over.tile(t).paint(RED).opacity(42);
-            }
+        self.draw_positions(over);
+        // While following the pointer the buttons would move away from
+        // every click. Show them once the user pins the preview.
+        if matches!(self.mode, Mode::Adjust | Mode::Axis(..)) {
+            self.draw_axes(over);
         }
     }
 
@@ -130,24 +107,29 @@ impl Mover {
                 ("Area", Mode::Area(None)),
             ] {
                 if ui.button(label).clicked() {
+                    self.classes.pick = None;
                     self.mode = mode;
                     self.message.clear();
                 }
             }
         });
-        ui.text(match self.mode {
-            Mode::Stack => "Click a tile to select the entire stack.",
-            Mode::Area(None) => "Click the first corner of the area.",
-            Mode::Area(Some(_)) => "Now click the opposite corner.",
-            Mode::Items => "Click furniture to add or remove it from the group.",
-            _ => "Choose Items, Stack or Area to begin.",
+        ui.text(if self.picking_class() {
+            "Click furniture in the room to copy its class name."
+        } else {
+            match self.mode {
+                Mode::Stack => "Click a tile to select the entire stack.",
+                Mode::Area(None) => "Click the first corner of the area.",
+                Mode::Area(Some(_)) => "Now click the opposite corner.",
+                Mode::Items => "Click furniture to add or remove it from the group.",
+                _ => "Choose Items, Stack or Area to begin.",
+            }
         })
         .small();
         ui.separator();
         let n = self.selected.len();
         if n == 0 {
             ui.text("Nothing selected").bold();
-            ui.text("You can combine selections, up to 200 pieces.")
+            ui.text(format!("You can combine selections, up to {LIMIT} pieces."))
                 .small();
         } else {
             ui.text(format!("{} selected", crate::count(n, "item")))
@@ -164,15 +146,20 @@ impl Mover {
             }
             ui.row(|ui| {
                 if ui.button("Adjust position").clicked() {
-                    self.mode = Mode::Adjust;
+                    self.classes.pick = None;
+                    self.mode = Mode::Aim;
                     self.rebuild();
                 }
                 if ui.link("Clear selection").clicked() {
+                    let filters = std::mem::take(&mut self.classes);
                     self.reset();
+                    self.classes = filters;
+                    self.classes.pick = None;
                     self.message.clear();
                 }
             });
         }
+        self.filter_view(ui);
         if self.mode != Mode::Idle && ui.link("Cancel move").clicked() {
             self.cancel();
         }
@@ -209,25 +196,28 @@ impl Mover {
         }
         ui.text(match self.mode {
             Mode::Helper => "Click your stack tile. It returns after the move.",
-            Mode::Aim => "Point at a destination and click to set it.",
+            Mode::Aim => "Point to move the preview. Click to pin it and show the controls.",
             Mode::Axis(0, ..) => "Moving along X. Click a tile to set the preview.",
             Mode::Axis(1, ..) => "Moving along Y. Click a tile to set the preview.",
             Mode::Axis(..) => "Move up or down the room. Click to set Z.",
-            _ => "Drag a slider or click a room arrow, point, then click to set.",
+            _ => "Use arrow keys for X and Y, or click an axis in the room.",
         })
         .small();
-        for (i, (axis, _)) in AXES.iter().enumerate() {
+        for (i, axis) in AXES.iter().enumerate() {
             ui.id(axis, |ui| {
                 ui.enabled(i != 2 || self.offset.stack, |ui| {
                     ui.row(|ui| {
-                        let step = if i == 2 { 10 } else { 1 };
                         let (value, limit) = match i {
                             0 => (&mut self.offset.x, info.width.max(1)),
                             1 => (&mut self.offset.y, info.length.max(1)),
                             _ => (&mut self.offset.cm, 8000),
                         };
-                        if ui.button("<").tip(format!("Decrease {axis}")).clicked() {
-                            *value = (*value - step).max(-limit);
+                        if ui
+                            .button(if i == 2 { "-" } else { "<" })
+                            .tip(format!("Decrease {axis}"))
+                            .clicked()
+                        {
+                            *value = (*value - 1).max(-limit);
                         }
                         if i == 2 {
                             let mut z = *value as f32 / 100.0;
@@ -237,13 +227,18 @@ impl Mover {
                         } else {
                             ui.slider(axis, value, -limit..=limit);
                         }
-                        if ui.button(">").tip(format!("Increase {axis}")).clicked() {
-                            *value = (*value + step).min(limit);
+                        if ui
+                            .button(if i == 2 { "+" } else { ">" })
+                            .tip(format!("Increase {axis}"))
+                            .clicked()
+                        {
+                            *value = (*value + 1).min(limit);
                         }
                     });
                 });
             });
         }
+        let valid = self.offset_fields(ui, info);
         if before != self.offset {
             self.dirty = true;
             self.mode = Mode::Adjust;
@@ -272,9 +267,18 @@ impl Mover {
             ui.text("Choose a new position to preview the move.")
                 .small();
         }
+        if count > GHOSTS {
+            ui.text(format!(
+                "Purple marks starting tiles. Yellow marks {} destinations without ghosts.",
+                count - GHOSTS
+            ))
+            .small();
+        } else {
+            ui.text("Purple marks the original positions.").small();
+        }
         ui.text(match (self.offset.stack, self.offset.flat) {
             (true, true) => "All items use the lowest selected height plus Z.",
-            (true, false) => "Z adjusts the group together. The arrows step by 0.10.",
+            (true, false) => "Use + / - or Page Up / Down for 0.01 height steps.",
             (false, true) => "Only items that can land at the same height will move.",
             (false, false) if !self.terrain.known() => {
                 "Estimated stacking. Re-enter for the room's blocked tiles."
@@ -283,7 +287,8 @@ impl Mover {
         })
         .small();
         ui.row(|ui| {
-            let can = count > 0
+            let can = valid
+                && count > 0
                 && self.mode == Mode::Adjust
                 && (!self.offset.stack || self.helper.is_some());
             ui.enabled(can, |ui| {
@@ -309,10 +314,16 @@ impl Mover {
                     self.apply();
                 }
             });
-            if ui.link("Pick destination").clicked() {
+            if self.mode == Mode::Aim {
+                if ui.link("Pin preview").clicked() {
+                    self.mode = Mode::Adjust;
+                }
+            } else if ui.link("Pick destination").clicked() {
+                self.edits = Default::default();
                 self.mode = Mode::Aim;
             }
             if ui.link("Reset").clicked() {
+                self.edits = Default::default();
                 self.mode = Mode::Adjust;
                 self.offset = Offset {
                     stack: self.offset.stack,
@@ -323,6 +334,7 @@ impl Mover {
         });
         ui.row(|ui| {
             if ui.link("Edit selection").clicked() {
+                self.edits = Default::default();
                 self.mode = Mode::Items;
                 self.clear_visuals();
                 self.plan = Plan::default();

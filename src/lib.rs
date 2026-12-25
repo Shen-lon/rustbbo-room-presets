@@ -490,6 +490,10 @@ impl Events for RoomPresets {
     }
 
     fn key_pressed(&mut self, press: &mut KeyPress) {
+        if press.held.is_none() && self.mover.nudge(press.key) {
+            press.cancel();
+            return;
+        }
         if press.key == Key::Escape
             && (self.mover.escape()
                 || self.picker.take().is_some()

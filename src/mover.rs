@@ -1,5 +1,8 @@
 //! Personal, local move previews. Originals are only hidden while the preview
 //! is active. The real furniture is touched exclusively by a confirmed Run.
+mod axes;
+mod classes;
+mod inputs;
 mod plan;
 mod run;
 mod terrain;
@@ -15,9 +18,17 @@ use std::collections::BTreeMap;
 use terrain::Terrain;
 
 type Selection = BTreeMap<FurniId, Furni>;
-const LIMIT: usize = 200;
+// Rustbbo allows 200 ghosts and 500 overlay marks. Reserve at most 100
+// marks for the controls, then one per source and one per excess target.
+const GHOSTS: usize = 200;
+const LIMIT: usize = 300;
 const CYAN: Color = Color::rgb(72, 215, 253);
 const RED: Color = Color::rgb(243, 67, 62);
+
+// At 0.01 steps the old and new stack heights must be distinguishable.
+fn same_level(a: f32, b: f32) -> bool {
+    (a - b).abs() <= 0.0051
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Mode {
@@ -46,7 +57,10 @@ pub(crate) struct Mover {
     seen: Option<Duration>,
     mode: Mode,
     selected: Selection,
+    candidates: Selection,
+    classes: classes::Classes,
     offset: Offset,
+    edits: [Option<(i32, String)>; 3],
     helper: Option<Furni>,
     plan: Plan,
     revision: u64,
@@ -90,7 +104,10 @@ impl Mover {
         self.clear_visuals();
         self.mode = Mode::Idle;
         self.selected.clear();
+        self.candidates.clear();
+        self.classes = Default::default();
         self.offset = Offset::default();
+        self.edits = Default::default();
         self.helper = None;
         self.plan = Plan::default();
         self.dirty = false;
@@ -134,7 +151,7 @@ impl Mover {
 
     fn render(&mut self) {
         let mut desired = BTreeMap::new();
-        for step in &self.plan.moves {
+        for step in self.plan.moves.iter().take(GHOSTS) {
             let f = &self.selected[&step.id];
             desired.insert(
                 f.id,
@@ -154,6 +171,8 @@ impl Mover {
             }
             keep
         });
+        let overflow: std::collections::BTreeSet<_> =
+            self.plan.moves.iter().skip(GHOSTS).map(|s| s.id).collect();
         let ids: Vec<_> = self.selected.keys().copied().collect();
         for id in ids {
             let paint = if let Some(ghost) = desired.remove(&id) {
@@ -165,6 +184,8 @@ impl Mover {
                 } else {
                     self.ghosts.insert(id, (ghost.show(), ghost));
                 }
+                Paint::new().hide()
+            } else if overflow.contains(&id) {
                 Paint::new().hide()
             } else if self.plan.blocked.contains_key(&id) {
                 Paint::new()
@@ -183,40 +204,6 @@ impl Mover {
             .values()
             .filter_map(|f| f.tile)
             .min_by_key(|t| (t.x + t.y, t.x))
-    }
-
-    fn group(&mut self, items: Vec<Furni>) {
-        let floor: Vec<_> = items
-            .into_iter()
-            .filter(|f| f.tile.is_some() && !f.id.on_wall)
-            .collect();
-        if floor.is_empty() {
-            self.message = "No floor furniture here.".into();
-            return;
-        }
-        let remove = floor.iter().all(|f| self.selected.contains_key(&f.id));
-        if !remove
-            && self.selected.len()
-                + floor
-                    .iter()
-                    .filter(|f| !self.selected.contains_key(&f.id))
-                    .count()
-                > LIMIT
-        {
-            self.message = "Select up to 200 items so every piece can be previewed.".into();
-            return;
-        }
-        for f in floor {
-            if remove {
-                self.selected.remove(&f.id);
-                self.paints.remove(&f.id);
-                f.clean();
-            } else {
-                self.paint(f.id, Paint::new().show().outline(CYAN));
-                self.selected.insert(f.id, f);
-            }
-        }
-        self.message.clear();
     }
 
     fn choose_helper(&mut self, f: &Furni) -> Result<(), String> {
@@ -257,6 +244,10 @@ impl Mover {
     pub fn click(&mut self, target: &Target, under: Option<Tile>) -> bool {
         if !self.capturing() || matches!(target, Target::Window | Target::Nothing | Target::Wall) {
             return false;
+        }
+        if !self.mode.preview() && self.picking_class() {
+            self.pick_class(target);
+            return true;
         }
         let tile = match target {
             Target::Tile(t) => Some(*t),
@@ -310,12 +301,10 @@ impl Mover {
                 self.rebuild();
             }
             Mode::Adjust => {
-                if let Some((i, at)) = self
-                    .handles()
-                    .into_iter()
-                    .find(|(_, a)| Some(*a) == under || *a == t)
-                {
-                    self.mode = Mode::Axis(i, at, self.offset);
+                self.edits = Default::default();
+                let point = axes::floor_point(under.unwrap_or(t));
+                if let Some(i) = self.axis_at(point) {
+                    self.mode = Mode::Axis(i, point, self.offset);
                     self.message.clear();
                 } else {
                     self.mode = Mode::Aim;
@@ -338,6 +327,7 @@ impl Mover {
                 }
             }
             Mode::Axis(i, start, initial) => {
+                let t = axes::floor_point(t);
                 let (dx, dy) = (t.x - start.x, t.y - start.y);
                 match i {
                     0 => self.offset.x = initial.x + dx,

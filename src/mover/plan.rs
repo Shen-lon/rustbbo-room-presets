@@ -264,7 +264,7 @@ pub(super) fn build(
                 continue;
             }
         };
-        if tile == from && placement::at_height(f.height, height) {
+        if tile == from && super::same_level(f.height, height) {
             continue;
         }
         if !options.stack {
@@ -276,7 +276,7 @@ pub(super) fn build(
                 result.blocked.insert(f.id, "The stack would be too high.");
                 continue;
             }
-            if options.flat && !placement::at_height(*common.get_or_insert(height), height) {
+            if options.flat && !super::same_level(*common.get_or_insert(height), height) {
                 result
                     .blocked
                     .insert(f.id, "A stack tile is needed to flatten this item.");
