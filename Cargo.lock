@@ -89,7 +89,7 @@ dependencies = [
 
 [[package]]
 name = "room-presets-ghost-test"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "plugins",
  "serde",

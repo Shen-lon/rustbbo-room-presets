@@ -708,6 +708,33 @@ mod tests {
     }
 
     #[test]
+    fn partial_club_allocation_prioritizes_layout_items_over_the_spare_and_keeps_source_limits() {
+        let (_client, mut club, mut preset, inventory) =
+            stock_fixture(&["wf_act_toggle_state", "tile_stackmagic"], 1);
+        // The helper is requested separately from the contents of the save.
+        preset.furni.pop();
+        let mut duplicate = preset.furni[0].clone();
+        duplicate.id = 42;
+        preset.furni.push(duplicate);
+        let options = Options::from_settings("Builders' Club only", "Drop a spare", "1 × 1");
+        let mut stock = Stock::count(&preset, options);
+        stock.add(inventory);
+        let failed = stock.allocate(&preset, options, &club).unwrap();
+        assert!(failed.spare_missing && failed.items.is_empty());
+        assert_eq!(failed.unavailable, BTreeSet::from([42]));
+        assert_eq!(failed.capacity_shortage, 2);
+        preset.furni.pop();
+        let natural =
+            Options::from_settings("Builders' Club only", "Don't use a stack tile", "1 × 1");
+        stock.needed = Stock::count(&preset, natural).needed;
+        let partial = stock.allocate(&preset, natural, &club).unwrap();
+        assert_eq!((partial.club_count, partial.own_count), (1, 0));
+        club.count = club.limit;
+        let changed = stock.allocate(&preset, natural, &club).unwrap();
+        assert_eq!(changed.unavailable, BTreeSet::from([1]));
+    }
+
+    #[test]
     fn all_four_source_settings_apply_preferences_and_respect_exclusive_modes() {
         let (_client, mut club, preset, inventory) = stock_fixture(&["chair", "lamp"], 2);
         for (label, mode, prefer_loans) in [

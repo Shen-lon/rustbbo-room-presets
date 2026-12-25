@@ -26,6 +26,7 @@ enum Stage {
     Club,
     Allocate,
     Missing,
+    Partial,
     Preview,
     Check,
     Ready,
@@ -43,6 +44,17 @@ enum Picking {
     Area,
 }
 
+// Keep the full layout available for a new check or a change of source.
+// The active preset and recipe always describe exactly the previewed items.
+struct Partial {
+    original: Preset,
+    recipe: Recipe,
+    options: Options,
+    items: usize,
+    settings: usize,
+    no_spare: bool,
+}
+
 pub(crate) struct Import {
     room: i32,
     options: Options,
@@ -58,6 +70,7 @@ pub(crate) struct Import {
     stock: Stock,
     inventory_wait: Option<Duration>,
     cart: Cart,
+    partial: Option<Box<Partial>>,
     club_status: String,
     picker: Picking,
     expires: Duration,
@@ -105,6 +118,7 @@ impl Import {
             stock: Stock::default(),
             inventory_wait: None,
             cart: Cart::default(),
+            partial: None,
             club_status: String::new(),
             picker: Picking::None,
             expires: Duration::ZERO,
@@ -133,10 +147,23 @@ impl Import {
         )
     }
 
+    // A one-time fallback for a missing spare isn't a change to the user's
+    // selection. Compare the controls against the original request.
+    fn selected_options(&self) -> Options {
+        self.partial
+            .as_ref()
+            .map_or(self.options, |part| part.options)
+    }
+
     // Both the global settings window and the import window can be open.
     // Never leave a job checking a stale source or confirming a stale cart.
     pub fn sync_options(&mut self, options: Options, club: &mut Club) {
-        if self.options == options || !self.can_change_source() {
+        if self.selected_options() == options || !self.can_change_source() {
+            return;
+        }
+        if let Some(full) = &mut self.partial {
+            full.options = options;
+            self.refresh(club);
             return;
         }
         self.options = options;
@@ -149,6 +176,12 @@ impl Import {
     }
 
     fn refresh(&mut self, club: &mut Club) {
+        if let Some(full) = self.partial.take() {
+            self.preset = full.original;
+            self.recipe = full.recipe;
+            self.plan = None;
+            self.options = full.options;
+        }
         club.cancel();
         self.clear_ghosts();
         self.club_status.clear();
@@ -165,16 +198,69 @@ impl Import {
         self.stage = Stage::Inventory;
     }
 
+    fn prepare_partial(&mut self) -> Result<(), String> {
+        let missing = &self.cart.unavailable;
+        if missing.len() >= self.preset.furni.len() {
+            return Err("No items are available to paste.".into());
+        }
+        let (available, settings) = self.recipe.available(&self.preset, missing);
+        self.partial = Some(Box::new(Partial {
+            original: std::mem::replace(&mut self.preset, available),
+            recipe: std::mem::take(&mut self.recipe),
+            options: self.options,
+            items: missing.len(),
+            settings,
+            no_spare: self.cart.spare_missing,
+        }));
+        self.message.clear();
+        self.stage = Stage::Plan;
+        Ok(())
+    }
+
+    fn partial_note(&self) -> String {
+        let Some(part) = &self.partial else {
+            return String::new();
+        };
+        let mut note = String::new();
+        if part.items > 0 {
+            note = format!("Skipping {}", crate::count(part.items, "missing item"));
+            if part.settings > 0 {
+                note.push_str(&format!(
+                    " and {}",
+                    crate::count(part.settings, "WIRED setup")
+                ));
+            }
+            note.push('.');
+            if self.recipe.trigger_count > 0 {
+                note.push_str(" Triggers stay parked for review.");
+            }
+        }
+        if part.no_spare {
+            if !note.is_empty() {
+                note.push(' ');
+            }
+            note.push_str(if self.options.stack.is_some() {
+                "Using a room stack tile."
+            } else {
+                "Using natural stacking."
+            });
+        }
+        note
+    }
+
     pub fn refresh_catalog(&mut self, club: &mut Club) {
-        if matches!(
-            self.stage,
-            Stage::Club
-                | Stage::Missing
-                | Stage::Allocate
-                | Stage::Check
-                | Stage::Preview
-                | Stage::Ready
-        ) {
+        if (self.partial.is_some() && self.can_change_source())
+            || matches!(
+                self.stage,
+                Stage::Club
+                    | Stage::Partial
+                    | Stage::Missing
+                    | Stage::Allocate
+                    | Stage::Check
+                    | Stage::Preview
+                    | Stage::Ready
+            )
+        {
             self.refresh(club);
         }
     }
@@ -700,15 +786,19 @@ impl Import {
             {
                 return Err("The stack tile moved. Select it again.".into());
             }
-            self.run = Some(Run::new(
-                origin,
-                self.base,
-                self.helper.clone(),
-                self.staging.take(),
-            ));
-            self.stage = Stage::Run;
+            self.start_run(origin);
         }
         Ok(())
+    }
+
+    fn start_run(&mut self, origin: Tile) {
+        let mut run = Run::new(origin, self.base, self.helper.clone(), self.staging.take());
+        if let Some(part) = self.partial.take() {
+            // Same trigger isolation as a recoverable error skipped mid-paste.
+            run.skipped = part.items + part.settings;
+        }
+        self.run = Some(run);
+        self.stage = Stage::Run;
     }
 
     fn finish(&mut self, stop: bool) {
@@ -889,7 +979,7 @@ impl Import {
             self.sync_options(
                 Options {
                     source: Source::parse(source),
-                    ..self.options
+                    ..self.selected_options()
                 },
                 club,
             );
@@ -901,7 +991,7 @@ impl Import {
             Stage::Reading => {
                 ui.progress("Reading JSON", self.reader.as_ref().unwrap().fraction());
             }
-            Stage::Plan | Stage::Prepare | Stage::Validate => {
+            Stage::Partial | Stage::Plan | Stage::Prepare | Stage::Validate => {
                 ui.text("Checking placements and WIRED links…");
             }
             Stage::Inventory | Stage::Stock | Stage::Allocate => {
@@ -962,9 +1052,33 @@ impl Import {
                     ui.text("Change the furniture source above or check Paste settings.")
                         .small();
                 }
-                if ui.button("Check again").clicked() {
-                    self.refresh(club);
+                let shortage = !self.cart.unavailable.is_empty() || self.cart.spare_missing;
+                let available = self.preset.furni.len() - self.cart.unavailable.len();
+                if shortage {
+                    if available == 0 {
+                        ui.text("No items are available to paste.").bold();
+                    } else if self.cart.unavailable.is_empty() {
+                        ui.text("All items are available except the spare.").small();
+                    } else {
+                        ui.text(format!(
+                            "Preview {available} of {} items before you confirm.",
+                            self.preset.furni.len()
+                        ))
+                        .small();
+                    }
                 }
+                ui.row(|ui| {
+                    if shortage {
+                        ui.enabled(available > 0, |ui| {
+                            if ui.button("Paste the preset anyway").clicked() && available > 0 {
+                                self.stage = Stage::Partial;
+                            }
+                        });
+                    }
+                    if ui.button("Check again").clicked() {
+                        self.refresh(club);
+                    }
+                });
             }
             Stage::Preview | Stage::Check | Stage::Ready => {
                 let area = match (self.cart.width, self.cart.height) {
@@ -973,6 +1087,10 @@ impl Import {
                 };
                 let contents = crate::contents(self.cart.items.len(), self.recipe.saves);
                 ui.text(format!("{area}, {contents}")).bold();
+                let note = self.partial_note();
+                if !note.is_empty() {
+                    ui.text(&note).bold();
+                }
                 let mut summary = format!("{} from inventory", self.cart.own_count);
                 if self.cart.club_count > 0 {
                     summary.push_str(&format!(", {} from BC", self.cart.club_count));
@@ -1115,6 +1233,10 @@ impl Import {
                                 crate::count(self.preset.outside_count(), "WIRED link")
                             ));
                         }
+                        if !note.is_empty() {
+                            confirm.push(' ');
+                            confirm.push_str(&note);
+                        }
                         confirm.push_str(
                             " Close other WIRED editors. Stopping leaves placed items in the room.",
                         );
@@ -1223,6 +1345,7 @@ impl Import {
                     self.stage = Stage::Plan;
                 }
             }
+            Stage::Partial => self.prepare_partial()?,
             Stage::Plan => {
                 self.plan = Some(plan::build(&self.preset)?);
                 self.stage = Stage::Prepare;
@@ -1234,7 +1357,18 @@ impl Import {
             Stage::Validate => {
                 self.preset.check_outside()?;
                 self.recipe.validate_writes(&self.preset)?;
-                self.refresh(club);
+                if let Some(part) = &self.partial {
+                    if part.no_spare {
+                        self.options.drop_spare = false;
+                        if !self.recipe.needs_support {
+                            self.options.stack = None;
+                        }
+                    }
+                    self.stock.needed = Stock::count(&self.preset, self.options).needed;
+                    self.stage = Stage::Allocate;
+                } else {
+                    self.refresh(club);
+                }
             }
             Stage::Inventory => {
                 if self.options.source == Source::Club {
@@ -1287,9 +1421,9 @@ impl Import {
                 }
             },
             Stage::Allocate => {
-                self.cart =
-                    std::mem::take(&mut self.stock).allocate(&self.preset, self.options, club)?;
+                self.cart = self.stock.allocate(&self.preset, self.options, club)?;
                 if self.cart.missing.is_empty() {
+                    self.stock = Stock::default();
                     self.recipe
                         .reserve_snapshots(&self.preset, &self.cart.sizes);
                     if !self.message.is_empty() {
@@ -1303,6 +1437,10 @@ impl Import {
                     } else {
                         Chat.notice("Ready to paste. Click a tile or enter X and Y.");
                     }
+                } else if self.partial.is_some() {
+                    // The BC allowance changed during the partial check.
+                    // Ask again using the complete save before dropping anything.
+                    self.refresh(club);
                 } else {
                     self.stage = Stage::Missing;
                 }
@@ -1321,13 +1459,7 @@ impl Import {
                     }
                     self.helper = Some(f);
                     self.dropping = None;
-                    self.run = Some(Run::new(
-                        self.anchor.unwrap(),
-                        self.base,
-                        self.helper.clone(),
-                        self.staging.take(),
-                    ));
-                    self.stage = Stage::Run;
+                    self.start_run(self.anchor.unwrap());
                 }
             }
             Stage::Run => {

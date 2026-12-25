@@ -8,6 +8,12 @@ use std::collections::BTreeMap;
 
 const BODY_LIMIT: usize = 16 << 10;
 
+pub(crate) fn variable_parent(id: &str) -> &str {
+    id.strip_prefix('s')
+        .and_then(|v| v.split_once('-'))
+        .map_or(id, |v| v.0)
+}
+
 pub(crate) fn remap_variable(
     id: &str,
     variables: &BTreeMap<String, String>,

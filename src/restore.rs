@@ -14,6 +14,8 @@ use plugins::prelude::*;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
+mod partial;
+
 pub(crate) type Ids = BTreeMap<i32, i32>;
 type Variables = BTreeMap<String, String>;
 
@@ -222,10 +224,7 @@ impl Recipe {
                 }
                 for id in &row.variable_ids {
                     if save::remap_variable(id, map).is_err() {
-                        let parent = id
-                            .strip_prefix('s')
-                            .and_then(|v| v.split_once('-'))
-                            .map_or(id.as_str(), |v| v.0);
+                        let parent = save::variable_parent(id);
                         let name = self.names.get(parent).map_or(parent, String::as_str);
                         return Err(format!(
                             "Variable '{name}' required by {class} was not found. Check the room variable and retry."

@@ -4,7 +4,7 @@ Copy a room or a few tiles, name the save, then preview and paste the furniture 
 
 ## Install
 
-Version 0.9.0 uses the plugin API from [Rustbbo 1.1.7](https://github.com/michyaraque/rustbbo/commit/15526b93e9202a13b0f01126b284fc34ca297044). Put `room-presets-ghost-test.plugin` in the client's `plugins` folder, replacing the older plugin. Reopen Rustbbo and enable **Copy-Pasting** under **Installed** after reviewing its permissions. The original filename and plugin ID keep existing saves and settings available.
+Version 0.9.1 uses the plugin API from [Rustbbo 1.1.7](https://github.com/michyaraque/rustbbo/commit/15526b93e9202a13b0f01126b284fc34ca297044). Put `room-presets-ghost-test.plugin` in the client's `plugins` folder, replacing the older plugin. Reopen Rustbbo and enable **Copy-Pasting** under **Installed** after reviewing its permissions. The original filename and plugin ID keep existing saves and settings available.
 
 ## Copy
 
@@ -21,6 +21,15 @@ Copies include floor furniture anchored inside the selection. Wall items are ski
 3. Click the starting tile, or enter X and Y and select **Preview here**. Up to 199 items appear as translucent ghosts at their saved heights, rotations and states. Larger layouts show a footprint. Use **Preview options** for opacity, outlines, flat previews and height labels.
 4. Choose a temporary spot for triggers if asked. A spare stack tile goes next to them when it fits. If it needs a separate spot, click a clear, level space for the full tile. The trigger spot stays selected.
 5. Check the preview and confirm **Paste here**. Variables and their add-ons go first. Triggers stay away from the rest of the layout until WIRED setup succeeds.
+
+### When furniture is missing
+
+Select **Paste the preset anyway** to preview just the available pieces. Check the skipped counts, choose a location and confirm **Paste here**. Changing the furniture source checks the original save again. The file stays intact.
+
+- Each piece keeps its saved coordinates. If you have only some copies of a class, the first copies in file order are used.
+- A WIRED box with a missing target or variable is placed without that setting. Other valid settings still run. Triggers stay parked for review when any pieces or settings are skipped.
+- If the temporary spare is missing, this paste uses natural stacking where possible. If the layout requires support, select an existing room tile. Your default stays the same.
+- If no pieces are available, change the source or add furniture and select **Check again**. An incomplete inventory check needs to finish before you can paste.
 
 ### Files and outside links
 

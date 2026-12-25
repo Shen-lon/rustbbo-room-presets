@@ -147,7 +147,9 @@ impl Stock {
             .map(|(code, _)| code.clone())
             .collect()
     }
-    pub fn allocate(mut self, p: &Preset, options: Options, club: &Club) -> Result<Cart, String> {
+    // A shortage leaves the stock intact so the user can preview a subset
+    // without another inventory lookup or BC catalog scan.
+    pub fn allocate(&mut self, p: &Preset, options: Options, club: &Club) -> Result<Cart, String> {
         // Reserve scarce Club capacity for items with no inventory fallback.
         let mut cart = Cart::default();
         let mut offers = BTreeMap::new();
@@ -157,7 +159,16 @@ impl Stock {
         } else {
             club.remaining().unwrap_or(usize::MAX)
         };
-        for (code, &number) in &self.needed {
+        let mut shortages = BTreeMap::new();
+        // A temporary helper must not consume the last loan at the expense
+        // of a piece of the layout. Inventory fallbacks still come last.
+        let spare = options.spare();
+        let regular = self
+            .needed
+            .iter()
+            .filter(|(code, _)| Some(code.as_str()) != spare);
+        let helper = spare.and_then(|code| self.needed.get_key_value(code));
+        for (code, &number) in regular.chain(helper) {
             let held = if options.source == Source::Club {
                 0
             } else {
@@ -172,6 +183,10 @@ impl Stock {
                     cart.capacity_shortage += short - bc;
                 }
                 let count = short - bc;
+                let missing = count - usize::from(spare == Some(code.as_str()));
+                if missing > 0 {
+                    shortages.insert(code.as_str(), missing);
+                }
                 if options.spare() == Some(code.as_str()) {
                     cart.spare_missing = true;
                     let size = options.stack_label();
@@ -192,6 +207,16 @@ impl Stock {
             }
         }
         if !cart.missing.is_empty() {
+            // Keep the first available copies in file order. IDs distinguish
+            // identical pieces selected by different WIRED boxes.
+            for f in p.furni.iter().rev() {
+                if let Some(n) = shortages.get_mut(f.class_name.as_str())
+                    && *n > 0
+                {
+                    cart.unavailable.insert(f.id);
+                    *n -= 1;
+                }
+            }
             return Ok(cart);
         }
         for (code, want) in optional {
@@ -277,6 +302,7 @@ pub struct Cart {
     pub extra_floor: BTreeSet<Tile>,
     pub spare: Option<Supply>,
     pub missing: Vec<String>,
+    pub unavailable: BTreeSet<i32>,
     pub spare_missing: bool,
 }
 

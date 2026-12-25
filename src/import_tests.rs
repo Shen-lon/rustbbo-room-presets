@@ -4,6 +4,8 @@ use plugins::overlay::Drawing;
 use plugins::testing::Client;
 use serde_json::{Value, json};
 
+#[path = "partial_tests.rs"]
+mod partial_tests;
 #[path = "trigger_tests.rs"]
 mod trigger_tests;
 
