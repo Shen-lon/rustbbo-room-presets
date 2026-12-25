@@ -1,6 +1,6 @@
 [package]
 name = "building-tools"
-version = "1.1.2"
+version = "1.2.0"
 edition = "2024"
 authors = ["-Shenlon"]
 publish = false
@@ -15,7 +15,7 @@ packets = { en = "Read room stacking limits, save WIRED, match variable IDs and 
 inventory = { en = "Match required furniture against your inventory and confirm placement." }
 use_inventory = { en = "Place items when you click Paste here." }
 read_clipboard = { en = "Read a layout only when you choose From clipboard." }
-furni = { en = "Move selected floor items after confirmation, restore snapshots and return the stack tile you choose." }
+furni = { en = "Move selected floor items when you press Move here, restore snapshots and return the stack tile you choose." }
 clipboard = { en = "Copy a save to the clipboard when you ask." }
 users = { en = "Use your room clicks to select and position furniture." }
 

@@ -7,7 +7,7 @@ use plugins::prelude::*;
 pub(super) struct Classes {
     include: String,
     exclude: String,
-    expanded: bool,
+    pub(super) expanded: bool,
     pub(super) pick: Option<bool>,
 }
 

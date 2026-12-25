@@ -3,6 +3,101 @@ use super::*;
 const PANEL: plugins::windows::Opener = RoomPresets::PANEL;
 const SECOND: Duration = Duration::from_secs(1);
 
+#[test]
+fn toolbox_opens_filters_settings_and_clipboard_directly() {
+    let mut c = room(lamp(), &["lamp"]);
+    c.command(":build");
+    c.open(RoomPresets::TOOLBOX).click("Class filter");
+    assert!(c.open(RoomPresets::MOVE_WINDOW).shows("Pick to include"));
+    c.command(":build");
+    c.open(RoomPresets::TOOLBOX).click("Settings");
+    assert!(c.open(PANEL).shows("Furniture"));
+    c.command(":build");
+    c.open(RoomPresets::TOOLBOX).click("From clipboard");
+    c.wait(Duration::from_secs(3));
+    assert!(c.open(PANEL).shows("Paste preview"));
+    no_live_changes(&c);
+}
+
+#[test]
+fn duplicate_picks_the_source_once_preserves_the_name_and_opens_preview() {
+    for (action, area) in [("Duplicate tile", false), ("Duplicate area", true)] {
+        let mut c = room(lamp(), &["lamp"]);
+        c.has_furni("lamp");
+        c.when(
+            || Furniture.all(),
+            vec![Furni {
+                id: 44.into(),
+                class: owned(-7, "lamp").class,
+                tile: Some((7, 8).into()),
+                ..Default::default()
+            }],
+        );
+        c.open(PANEL).tab("Copy").write("Save name", "Keep me");
+        c.command(":build");
+        c.open(RoomPresets::TOOLBOX).click(action);
+        assert!(c.click_tile((7, 8)).is_cancelled());
+        if area {
+            assert!(c.plugin().snapshot.is_none());
+            assert!(c.click_tile((8, 9)).is_cancelled());
+        }
+        c.wait(Duration::from_secs(5));
+        let story = c.open(PANEL).story();
+        assert!(story.contains("Paste preview"), "{story}");
+        assert_eq!(c.plugin().label, "Keep me");
+        assert!(c.plugin().last.is_empty());
+        assert!(!c.plugin().latest.is_empty());
+        assert!(!c.done().iter().any(|s| s.contains("Storage.write_bytes")));
+        assert!(c.click_tile((3, 4)).is_cancelled());
+        c.wait(SECOND);
+        assert!(c.open(PANEL).shows("Paste here"));
+        mock_preview(&mut c, &lamp(), (5, 5), 0.);
+        assert!(c.click_tile((5, 5)).is_cancelled());
+        c.wait(SECOND);
+        assert!(c.open(PANEL).shows("Starting tile (5, 5)"));
+        c.command(":lastcopy");
+        c.wait(SECOND);
+        assert!(!c.open(PANEL).shows("Paste here"));
+        no_live_changes(&c);
+    }
+}
+
+#[test]
+fn repeating_rechecks_inventory_and_requires_a_new_pin_and_paste() {
+    for auto in [false, true] {
+        let mut c = room(lamp(), &["lamp", "lamp"]);
+        load(&mut c);
+        c.click_tile((3, 4));
+        c.wait(SECOND);
+        if auto {
+            c.open(PANEL).toggle("Repeat paste");
+        }
+        c.open(PANEL).click("Paste here");
+        c.wait(SECOND);
+        assert!(c.did(|| Inventory.place_at(-2, (3, 4))));
+        c.when(|| Inventory.furni(), vec![owned(-1, "lamp")]);
+        placed(&mut c, owned(-2, "lamp"), 941, (3, 4));
+        c.wait(SECOND);
+        if !auto {
+            c.open(PANEL).click("Paste again");
+        }
+        c.forget();
+        c.wait(SECOND);
+        let story = c.open(PANEL).story();
+        assert!(
+            story.contains("Paste preview") && !story.contains("Paste here"),
+            "{story}"
+        );
+        mock_preview(&mut c, &lamp(), (4, 5), 0.);
+        assert!(c.click_tile((4, 5)).is_cancelled());
+        c.wait(SECOND);
+        no_live_changes(&c);
+        c.open(PANEL).click("Paste here");
+        c.wait(SECOND);
+        assert!(c.did(|| Inventory.place_at(-1, (4, 5))));
+    }
+}
+
 fn open_save(c: &mut Client<RoomPresets>) -> String {
     c.open(PANEL).tab("Paste").click("bedroom.json");
     c.open(PANEL).story()

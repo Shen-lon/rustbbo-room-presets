@@ -116,14 +116,22 @@ pub(crate) enum Pick {
 #[derive(Clone, Copy)]
 pub(crate) struct Picker {
     pub room: i32,
+    pub duplicate: Option<Duplicate>,
     pub pick: Pick,
     pub expires: Duration,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Duplicate {
+    Tile,
+    Area,
 }
 
 impl Picker {
     pub fn new(room: i32) -> Self {
         Self {
             room,
+            duplicate: None,
             pick: Pick::First,
             expires: Clock.open_for() + Duration::from_secs(120),
         }
@@ -141,6 +149,9 @@ impl Picker {
         };
         let Some(tile) = tile else { return false };
         self.pick = match self.pick {
+            Pick::First if self.duplicate == Some(Duplicate::Tile) => {
+                Pick::Ready(Area::between(tile, tile))
+            }
             Pick::First => Pick::Opposite(tile),
             Pick::Opposite(first) => Pick::Ready(Area::between(first, tile)),
             Pick::Ready(_) => return false,
@@ -151,6 +162,9 @@ impl Picker {
 
     pub fn draw(&self, over: &mut Overlay) {
         let hint = match self.pick {
+            Pick::First if self.duplicate == Some(Duplicate::Tile) => {
+                "Click the stack to copy".to_string()
+            }
             Pick::First => "Click the first corner".to_string(),
             Pick::Opposite(first) => {
                 let other = Furniture
@@ -171,7 +185,7 @@ impl Picker {
             }
             Pick::Ready(area) => {
                 area.draw(over);
-                format!("{} x {} selected. Click Save.", area.width(), area.height())
+                format!("{} x {} selected.", area.width(), area.height())
             }
         };
         over.corner(Corner::TopLeft)

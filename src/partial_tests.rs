@@ -154,7 +154,10 @@ fn broken_trigger_is_placed_but_never_configured_or_released() {
             && story.contains("Triggers stay parked"),
         "{story}"
     );
-    c.open(RoomPresets::PANEL).click("Choose trigger area");
+    assert!(
+        c.open(RoomPresets::PANEL)
+            .shows("Click an empty spot for the triggers")
+    );
     assert!(c.click_tile(park).is_cancelled());
     c.open(RoomPresets::PANEL).click("Paste here");
     assert!(c.question().is_none());

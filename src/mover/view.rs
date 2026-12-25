@@ -14,6 +14,20 @@ fn label(f: &Furni) -> &str {
 }
 
 impl Mover {
+    pub fn edit_selection(&mut self, filters: bool) {
+        self.quick = false;
+        self.edits = Default::default();
+        self.mode = Mode::Items;
+        self.clear_visuals();
+        self.plan = Plan::default();
+        self.helper = None;
+        self.offset = Offset::default();
+        self.classes.pick = None;
+        self.classes.expanded |= filters;
+        self.render();
+        self.message.clear();
+    }
+
     fn draw_positions(&self, over: &mut Overlay) {
         // Reserve every source anchor and every destination without a
         // ghost first, then fill the rest of the rotated footprints.
@@ -99,6 +113,27 @@ impl Mover {
     }
 
     fn select(&mut self, ui: &mut Ui) {
+        if self.quick {
+            ui.title("Quick move");
+            ui.text(match self.mode {
+                Mode::Area(None) => "Click the first corner.",
+                Mode::Area(Some(_)) => "Click the opposite corner.",
+                Mode::Stack => "Click the stack to move.",
+                _ => "Click the item to move.",
+            })
+            .bold()
+            .color(INK);
+            ui.text("Click a destination to pin the preview.").small();
+            ui.row(|ui| {
+                if ui.button("Select a group").clicked() {
+                    self.edit_selection(false);
+                }
+                if ui.link("Cancel move").clicked() {
+                    self.cancel();
+                }
+            });
+            return;
+        }
         ui.title("Move furniture");
         ui.grid(3, |ui| {
             for (label, mode) in [
@@ -120,6 +155,9 @@ impl Mover {
                 Mode::Stack => "Click a tile to select the entire stack.",
                 Mode::Area(None) => "Click the first corner of the area.",
                 Mode::Area(Some(_)) => "Now click the opposite corner.",
+                Mode::Items if !self.selected.is_empty() => {
+                    "Pick more items or click a floor tile to preview the move."
+                }
                 Mode::Items => "Click furniture to add or remove it from the group.",
                 _ => "Choose Items, Stack or Area to begin.",
             }
@@ -146,9 +184,7 @@ impl Mover {
             }
             ui.row(|ui| {
                 if ui.button("Adjust position").clicked() {
-                    self.classes.pick = None;
-                    self.mode = Mode::Aim;
-                    self.rebuild();
+                    self.aim();
                 }
                 if ui.link("Clear selection").clicked() {
                     let filters = std::mem::take(&mut self.classes);
@@ -196,7 +232,7 @@ impl Mover {
         }
         ui.text(match self.mode {
             Mode::Helper => "Click your stack tile. It returns after the move.",
-            Mode::Aim => "Point to move the preview. Click to pin it and show the controls.",
+            Mode::Aim => "Click a destination to pin the preview.",
             Mode::Axis(0, ..) => "Moving along X. Click a tile to set the preview.",
             Mode::Axis(1, ..) => "Moving along Y. Click a tile to set the preview.",
             Mode::Axis(..) => "Move up or down the room. Click to set Z.",
@@ -204,6 +240,9 @@ impl Mover {
         })
         .small();
         for (i, axis) in AXES.iter().enumerate() {
+            if i == 2 && !self.offset.stack {
+                continue;
+            }
             ui.id(axis, |ui| {
                 ui.enabled(i != 2 || self.offset.stack, |ui| {
                     ui.row(|ui| {
@@ -274,7 +313,9 @@ impl Mover {
             ))
             .small();
         } else {
-            ui.text("Purple marks the original positions.").small();
+            ui.text("Purple marks the original positions.")
+                .small()
+                .color(Color::rgb(104, 65, 147));
         }
         ui.text(match (self.offset.stack, self.offset.flat) {
             (true, true) => "All items use the lowest selected height plus Z.",
@@ -306,9 +347,16 @@ impl Mover {
                     question.push_str(" The stack tile will be moved and returned.");
                 }
                 question.push_str(" Stopping leaves completed moves in place.");
-                // Bind the confirmation to the actual preview the user saw.
+                // A single, unblocked quick move already has a pinned destination.
+                let direct =
+                    self.quick && self.selected.len() == 1 && blocked == 0 && !self.offset.stack;
                 let agreed = ui.id(("move", self.revision), |ui| {
-                    ui.button("Move here").confirm(question).clicked()
+                    let button = ui.button("Move here");
+                    if direct {
+                        button.tip("Move this item now").clicked()
+                    } else {
+                        button.confirm(question).clicked()
+                    }
                 });
                 if agreed && can {
                     self.apply();
@@ -334,14 +382,7 @@ impl Mover {
         });
         ui.row(|ui| {
             if ui.link("Edit selection").clicked() {
-                self.edits = Default::default();
-                self.mode = Mode::Items;
-                self.clear_visuals();
-                self.plan = Plan::default();
-                self.helper = None;
-                self.offset = Offset::default();
-                self.render();
-                self.message.clear();
+                self.edit_selection(false);
             }
             if ui.link("Cancel move").clicked() {
                 self.cancel();

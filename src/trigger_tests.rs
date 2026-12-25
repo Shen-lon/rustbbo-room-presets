@@ -118,7 +118,7 @@ fn needs_helper_before_importing_above_a_parked_trigger() {
     c.wait(TICK);
     let panel = c.open(RoomPresets::PANEL).story();
     assert!(
-        panel.contains("Select stack tile") && !panel.contains("Paste here"),
+        panel.contains("Click an empty spot for the triggers") && !panel.contains("Paste here"),
         "{panel}"
     );
     assert!(!c.done().iter().any(|s| s.contains("place_at")));
@@ -143,7 +143,7 @@ fn insert_trigger_under_effect_only_after_saves_and_helper_confirmation() {
         .tab("Copy");
     choose_empty_area(&mut c);
     assert!(c.click_tile(PARK).is_cancelled());
-    c.open(RoomPresets::PANEL).click("Select stack tile");
+    assert!(c.open(RoomPresets::PANEL).shows("Select stack tile"));
     assert!(
         c.happens(Click::new(
             Target::Furni(helper.clone()),
@@ -255,9 +255,11 @@ fn choose_empty_area(c: &mut Client<RoomPresets>) {
     assert!(c.click_tile(ORIGIN).is_cancelled());
     c.wait(TICK);
     let panel = c.open(RoomPresets::PANEL).story();
-    assert!(panel.contains("Choose trigger area"), "{panel}");
+    assert!(
+        panel.contains("Click an empty spot for the triggers"),
+        "{panel}"
+    );
     assert!(!panel.contains("Paste here"), "{panel}");
-    c.open(RoomPresets::PANEL).click("Choose trigger area");
 }
 
 fn moves(c: &Client<RoomPresets>) -> usize {

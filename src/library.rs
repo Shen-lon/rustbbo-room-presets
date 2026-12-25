@@ -43,6 +43,14 @@ pub fn read(label: &str) -> Result<(String, Vec<u8>), String> {
 
 type Choice = Result<(String, Vec<u8>), String>;
 
+pub fn clipboard() -> Choice {
+    Clipboard
+        .read()
+        .filter(|v| !v.trim().is_empty())
+        .map(|v| ("Clipboard".into(), v.into_bytes()))
+        .ok_or_else(|| "Copy the JSON text first.".into())
+}
+
 impl Library {
     pub fn invalidate(&mut self) {
         self.files = None;
@@ -54,6 +62,21 @@ impl Library {
         if let Some(tile) = self.requested {
             ui.text(format!("Paste at ({}, {})", tile.x, tile.y)).bold();
         }
+        ui.row(|ui| {
+            if !latest.is_empty() {
+                let name = if last.is_empty() { "Last copy" } else { last };
+                if ui.button("Last copy").tip(name).clicked() {
+                    selected = Some(Ok((name.to_owned(), latest.to_vec())));
+                }
+            }
+            if ui
+                .button("From clipboard")
+                .tip("Preview copied JSON")
+                .clicked()
+            {
+                selected = Some(clipboard());
+            }
+        });
         ui.title("Your saves");
         let files = self.files.get_or_insert_with(names);
         if files.len() > 5 || !self.query.is_empty() {
@@ -62,15 +85,10 @@ impl Library {
                 .longest(60);
         }
         if files.is_empty() {
-            ui.text(if latest.is_empty() {
-                "No saves yet. Open Copy to save a room or an area."
-            } else {
-                "No saved files. Use Last copy below to paste."
-            })
-            .small();
+            ui.text("No saved files yet.").small();
         } else {
             let query = self.query.to_ascii_lowercase();
-            ui.list((26 * files.len() as u32).clamp(28, 136), |ui| {
+            ui.list((34 * files.len() as u32).clamp(34, 160), |ui| {
                 let mut found = false;
                 for name in files
                     .iter()
@@ -78,7 +96,7 @@ impl Library {
                 {
                     found = true;
                     ui.id(name, |ui| {
-                        if ui.link(name).tip("Open preview").clicked() {
+                        if ui.button(name).tip("Open preview").clicked() {
                             selected = Some(read(name));
                         }
                     });
@@ -99,30 +117,6 @@ impl Library {
             "Only link furniture in this copy. Use this when pasting in another room."
         })
         .small();
-        ui.space(4);
-        ui.row(|ui| {
-            if !latest.is_empty() {
-                let name = if last.is_empty() { "Last copy" } else { last };
-                if ui.button("Last copy").tip(name).clicked() {
-                    selected = Some(Ok((name.to_owned(), latest.to_vec())));
-                }
-            }
-            if ui
-                .button("From clipboard")
-                .tip("Preview copied JSON")
-                .clicked()
-            {
-                selected = Some(
-                    Clipboard
-                        .read()
-                        .filter(|v| !v.trim().is_empty())
-                        .map(|v| ("Clipboard".into(), v.into_bytes()))
-                        .ok_or_else(|| "Copy the JSON text first.".into()),
-                );
-            }
-        });
-        ui.text("Choose a save to preview it. You decide when to paste.")
-            .small();
         selected
     }
 }

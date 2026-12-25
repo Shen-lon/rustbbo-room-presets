@@ -4,14 +4,25 @@ By **-Shenlon**. Move a selection with a live preview, copy part or all of a roo
 
 ## Install
 
-Version 1.1.2 uses the plugin API from [Rustbbo 1.1.7](https://github.com/michyaraque/rustbbo/commit/15526b93e9202a13b0f01126b284fc34ca297044). Close Rustbbo, place `building-tools.plugin` in its `plugins` folder, and enable **Building Tools** under **Installed** after reviewing its permissions. Type `:build` to open the toolbox.
+Version 1.2.0 uses the plugin API from [Rustbbo 1.1.7](https://github.com/michyaraque/rustbbo/commit/15526b93e9202a13b0f01126b284fc34ca297044). Close Rustbbo, place `building-tools.plugin` in its `plugins` folder, and enable **Building Tools** under **Installed** after reviewing its permissions. Type `:build` to open the toolbox.
 
 If you already have Building Tools, replace only `building-tools.plugin`. Your saves and settings stay in place.
 
 ## Toolbox
 
+| From `:build` | What to click |
+| --- | --- |
+| Duplicate tile | Pick the source stack, pick a destination, then **Paste here** |
+| Duplicate area | Pick two corners, pick a destination, then **Paste here** |
+| Move one item | **Item**, the furniture, a destination, then **Move here** |
+| Move a stack or area | **Stack** or **Area**, the selection, a destination, then **Move here** and confirm groups |
+| Last copy | Pick a destination and click **Paste here** |
+
+Duplicate opens a temporary copy in the paste preview. It preserves any name you were typing. If a WIRED setting was skipped, review the copy before pasting. Some layouts also need a trigger area or stack tile. Only a quick move of one unblocked item without a stacker skips the confirmation dialog. You still have to press **Move here**.
+
 - **Copy** and **Paste** open the **Copy & Paste** window with its own Settings tab. Use `:copy` or `:paste` to go straight to the tab you want.
-- **Move furniture** opens the separate **Furniture Mover** window. Type `:move` to open it directly.
+- **Multi-select** opens the separate **Furniture Mover** window. Use **Class filter** to start with the include and exclude fields open. Type `:move` to open the mover directly.
+- **From clipboard** previews copied JSON. **Settings** opens the Copy & Paste preferences.
 - **All tools** or `:build` reopens the small toolbox. Opening it leaves your selection alone. Switching to a different tool clears an unfinished preview and restores hidden furniture. The toolbox shows a progress button while a confirmed job is running.
 
 
@@ -26,7 +37,7 @@ Close Rustbbo first. Move only `room-presets-ghost-test.plugin` out of the plugi
 ## Move
 
 1. Type `:move` in a room you can edit. **Items** toggles single pieces, **Stack** toggles all furniture anchored on a tile, and **Area** takes two opposite corners. Combine selections up to 300 floor items. **Filter by class** lets you narrow the selection before or after picking items.
-2. Choose **Adjust position** and point at a tile. The group follows your pointer immediately. Click once to pin the preview, or use **Pin preview** in the window. **Pick destination** starts following the pointer again.
+2. In **Items** mode, click an empty floor tile after selecting pieces to pin the destination immediately. To preview different destinations first, choose **Adjust position** and point at a tile. The group follows your pointer immediately. Click once to pin the preview, or use **Pin preview** in the window. **Pick destination** starts following the pointer again.
 3. Click a raised **X** or **Y** button to adjust one axis. **Z** appears with **Use stacker**. Point, then click to pin the preview again. All controls share the preview height. If a button is over a wall or beyond the floor, use the sliders, number fields or keys below.
 4. Check the preview. Translucent copies show where the move will land. Other people still see the originals. Purple tiles mark the starting positions. Red items stay in place and are excluded. Rustbbo displays up to 200 moving ghosts. Yellow marks the destinations of additional pieces. The preview prioritizes one square per item before filling the rest of large footprints.
 5. Press **Move here** and confirm. The plugin moves one existing room ID at a time, waiting for confirmation before continuing. This preserves the IDs used by WIRED. Moving real furniture can activate room logic.
@@ -53,7 +64,7 @@ Use **Pick to include** or **Pick to exclude** and click a floor item to copy it
 
 1. In a room you can edit, type `:copy`. **Save whole room** always creates a file, using the room ID if **Save name** is blank. Spaces become dashes and repeated filenames get a number.
 2. For part of a room, choose **Select area** and click two opposite corners. For a single stack click the first tile and choose **Use just this tile**. Leave the name blank and press **Copy area** for a temporary copy. Enter a name and press **Save** to keep a JSON file.
-3. Use **Paste** → **Last copy** to paste your latest copy, or **Copy JSON** to put it on the clipboard. Temporary copies stay in memory until another copy replaces them or the plugin shuts down.
+3. Click **Paste last copy** or type `:lastcopy` to preview your latest copy, or **Copy JSON** to put it on the clipboard. Temporary copies stay in memory until another copy replaces them or the plugin shuts down.
 
 Copies include floor furniture anchored inside the selection. Wall items are skipped. Area copies automatically record WIRED links to floor items outside the area by their original room IDs. A whole-room copy uses local IDs throughout.
 
@@ -62,10 +73,10 @@ Copies include floor furniture anchored inside the selection. Wall items are ski
 1. Type `:paste`. Choose a save by name or use **From clipboard**. After you copy something, the **Last copy** button appears next to **From clipboard**. A search field appears when there are more than five saves.
 2. **Keep outside links** starts on. Turn it off before opening the save if you only want links within the copy, especially in a different room. The original file stays intact.
 3. Click the starting tile, or enter X and Y and select **Preview here**. Up to 199 items appear as translucent ghosts at their saved heights, rotations and states. Larger layouts show a footprint. Use **Preview options** for opacity, outlines, flat previews and height labels.
-4. Choose a temporary spot for triggers if asked. **Drop a spare** automatically finds a clear, level spot for the whole stack tile, preferably beside the triggers. If no spot fits or the chosen spot becomes blocked, click a clear spot yourself. The trigger spot stays selected.
+4. Click another tile to reposition a simple preview. For triggers or an existing stack tile, follow the prompts directly in the room. Choose the trigger spot first if both are needed. **Drop a spare** automatically finds a clear, level spot for the whole stack tile, preferably beside the triggers. If no spot fits or the chosen spot becomes blocked, click a clear spot yourself. The trigger spot stays selected.
 5. Check the preview and close any WIRED editors. **Paste here** starts placing items immediately. Variables and their add-ons go first. Triggers stay away from the rest of the layout until WIRED setup succeeds. Stopping leaves placed items in the room.
 
-To paste again, go **Back** and select the same save. The plugin keeps the last prepared layout in memory while you stay in the room. It reuses the parsed JSON and WIRED plan when the contents and **Keep outside links** match. It assigns fresh inventory IDs, rechecks outside links and verifies each new destination. Larger layouts can take a few ticks to prepare.
+After a successful paste, choose **Paste again**, or turn on **Repeat paste** before placing to open the next preview automatically. Each copy needs its own destination and **Paste here** click. Stopped or skipped runs do not repeat. The plugin keeps the last prepared layout in memory while you stay in the room. It reuses the parsed JSON and WIRED plan when the contents and **Keep outside links** match. It assigns fresh inventory IDs, rechecks outside links and verifies each new destination. Larger layouts can take a few ticks to prepare.
 
 ### When furniture is missing
 
@@ -105,6 +116,9 @@ BC matches are cached per hotel for six hours. A missing item is cached for ten 
 | Command | Action |
 | --- | --- |
 | `:build` | Open the toolbox |
+| `:dupetile` | Click a stack to duplicate it |
+| `:dupearea` | Pick two corners to duplicate an area |
+| `:lastcopy` | Preview the most recent copy |
 | `:move` | Open Furniture Mover |
 | `:abortmove` | Cancel a preview or stop moving |
 | `:copy` | Open Copy |

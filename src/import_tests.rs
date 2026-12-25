@@ -990,7 +990,7 @@ fn unconfirmed_paste_releases_its_ghosts_and_clicks_when_switching_to_move() {
     load(&mut c);
     c.command(":build");
     assert!(c.plugin().importing.is_some());
-    c.open(RoomPresets::TOOLBOX).click("Move furniture");
+    c.open(RoomPresets::TOOLBOX).click("Multi-select");
     assert!(c.did(|| GhostId(905).remove()));
     assert!(!c.is_open(RoomPresets::PANEL));
     assert!(c.plugin().importing.is_none());

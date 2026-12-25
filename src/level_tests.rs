@@ -31,7 +31,7 @@ fn park_pair(second_z: f32) -> (Client<RoomPresets>, [Furni; 2]) {
     c.when(|| Room.floor_height(PARK), Some(LEVEL));
     c.when(|| Room.height(PARK), Some(LEVEL));
     assert!(c.click_tile(PARK).is_cancelled());
-    c.open(RoomPresets::PANEL).click("Select stack tile");
+    assert!(c.open(RoomPresets::PANEL).shows("Select stack tile"));
     assert!(
         c.happens(Click::new(
             Target::Furni(helper.clone()),

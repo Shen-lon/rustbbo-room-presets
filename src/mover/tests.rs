@@ -4,6 +4,58 @@ use plugins::testing::Client;
 
 const TICK: Duration = Duration::from_millis(220);
 
+#[test]
+fn quick_item_moves_only_after_the_button_and_standard_move_still_confirms() {
+    for quick in [true, false] {
+        let f = lamp(1, 3, 4, 0.);
+        let mut c = room(std::slice::from_ref(&f));
+        c.happens(map());
+        preview(&mut c, &f, (4, 4), 0.);
+        if quick {
+            c.command(":build");
+            c.open(RoomPresets::TOOLBOX).click("Item");
+            c.open(RoomPresets::MOVE_WINDOW).story();
+        } else {
+            start(&mut c);
+        }
+        pick(&mut c, &f);
+        assert_eq!(
+            c.plugin().mover.mode,
+            if quick { Mode::Aim } else { Mode::Items }
+        );
+        assert!(c.click_tile((4, 4)).is_cancelled());
+        assert_eq!(c.plugin().mover.mode, Mode::Adjust);
+        assert!(!c.did(|| f.move_to((4, 4))));
+        c.open(RoomPresets::MOVE_WINDOW).click("Move here");
+        assert_eq!(c.question().is_none(), quick);
+        if !quick {
+            c.say_yes();
+        }
+        c.wait(TICK);
+        assert!(c.did(|| f.move_to((4, 4))));
+    }
+}
+
+#[test]
+fn quick_area_confirms_groups_and_pins_after_both_corners() {
+    let items = [lamp(1, 3, 4, 0.), lamp(2, 3, 5, 0.)];
+    let mut c = room(&items);
+    c.happens(map());
+    preview(&mut c, &items[0], (4, 4), 0.);
+    preview(&mut c, &items[1], (4, 5), 0.);
+    c.command(":build");
+    c.open(RoomPresets::TOOLBOX).click("Area");
+    c.open(RoomPresets::MOVE_WINDOW).story();
+    c.click_tile((3, 4));
+    assert!(matches!(c.plugin().mover.mode, Mode::Area(Some(_))));
+    c.click_tile((3, 5));
+    assert_eq!(c.plugin().mover.mode, Mode::Aim);
+    c.click_tile((4, 4));
+    c.open(RoomPresets::MOVE_WINDOW).click("Move here");
+    assert!(c.question().is_some());
+    assert!(!c.did(|| items[0].move_to((4, 4))));
+}
+
 fn lamp(id: i32, x: i32, y: i32, z: f32) -> Furni {
     Furni {
         id: id.into(),
@@ -499,7 +551,7 @@ fn toolbox_opens_independent_windows_and_preserves_a_copy_name() {
         .click("Select area")
         .click("All tools");
     assert!(c.plugin().picker.is_some());
-    c.open(RoomPresets::TOOLBOX).click("Move furniture");
+    c.open(RoomPresets::TOOLBOX).click("Multi-select");
     assert!(c.is_open(RoomPresets::MOVE_WINDOW));
     assert!(!c.is_open(RoomPresets::PANEL));
     assert!(c.plugin().picker.is_none());

@@ -51,8 +51,16 @@ impl Mode {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum Quick {
+    Item,
+    Stack,
+    Area,
+}
+
 #[derive(Default)]
 pub(crate) struct Mover {
+    quick: bool,
     room: Option<i32>,
     seen: Option<Duration>,
     mode: Mode,
@@ -73,6 +81,28 @@ pub(crate) struct Mover {
 }
 
 impl Mover {
+    pub fn quick(&mut self, kind: Quick) {
+        if self.running() {
+            return;
+        }
+        self.reset();
+        self.message.clear();
+        self.quick = true;
+        self.mode = match kind {
+            Quick::Item => Mode::Items,
+            Quick::Stack => Mode::Stack,
+            Quick::Area => Mode::Area(None),
+        };
+        self.room = Room.info().filter(RoomInfo::can_build).map(|r| r.id);
+        self.seen = Some(Clock.open_for());
+    }
+
+    fn aim(&mut self) {
+        self.classes.pick = None;
+        self.mode = Mode::Aim;
+        self.rebuild();
+    }
+
     pub fn running(&self) -> bool {
         self.run.is_some()
     }
@@ -100,6 +130,7 @@ impl Mover {
         }
     }
     fn reset(&mut self) {
+        self.quick = false;
         self.revision = self.revision.wrapping_add(1);
         self.clear_visuals();
         self.mode = Mode::Idle;
@@ -255,11 +286,17 @@ impl Mover {
             _ => under,
         };
         let Some(t) = tile else { return false };
+        let selecting = !self.mode.preview();
         match self.mode {
             Mode::Idle => return false,
             Mode::Items => {
                 if let Target::Furni(f) = target {
                     self.group(vec![f.clone()]);
+                } else if !self.selected.is_empty() && matches!(target, Target::Tile(_)) {
+                    self.mode = Mode::Aim;
+                    self.follow(t);
+                    self.mode = Mode::Adjust;
+                    self.rebuild();
                 } else {
                     self.message = "Click an item, or choose Stack to select a tile.".into();
                 }
@@ -313,6 +350,9 @@ impl Mover {
                     self.rebuild();
                 }
             }
+        }
+        if selecting && self.quick && !self.selected.is_empty() && !self.mode.preview() {
+            self.aim();
         }
         true
     }

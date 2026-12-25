@@ -21,13 +21,14 @@ mod restore;
 mod save;
 #[cfg(test)]
 mod selected_tile_test;
+mod shortcuts;
 mod space;
 mod staging;
 mod style;
 mod supply;
 #[cfg(test)]
 mod tests;
-use area::{Area, Pick, Picker};
+use area::{Area, Duplicate, Pick, Picker};
 use export::{Export, Step};
 use plugins::prelude::*;
 use preset::{Details, Index};
@@ -79,6 +80,8 @@ struct RoomPresets {
     data: Details,
     #[skip]
     picker: Option<Picker>,
+    #[skip]
+    duplicate: bool,
     #[skip]
     snapshot: Option<(i32, Snapshot)>,
     #[skip]
@@ -280,6 +283,7 @@ impl RoomPresets {
 
     fn start(&mut self, area: Option<Area>) -> Result<(), String> {
         let info = self.ready_room()?;
+        self.duplicate = false;
         self.leave_mover();
         self.changing_settings = false;
         if let Some(area) = area {
@@ -321,7 +325,8 @@ impl RoomPresets {
 
     fn save(&mut self, job: Export, bytes: Vec<u8>) -> Result<(), String> {
         let layout = &job.layout;
-        let temporary = layout.area.is_some() && self.label.trim().is_empty();
+        let duplicate = std::mem::take(&mut self.duplicate);
+        let temporary = layout.area.is_some() && (duplicate || self.label.trim().is_empty());
         // The SDK's single-message limit also includes the filename and call
         // envelope. Keep a copy so a full storage folder doesn't lose the work.
         if !temporary && bytes.len() > plugins::files::LARGEST - 128 {
@@ -347,7 +352,9 @@ impl RoomPresets {
                 format!("Saved {} ({summary}).", self.last),
             )
         };
-        self.label.clear();
+        if !duplicate {
+            self.label.clear();
+        }
         if job.skipped > 0 {
             msg.push(' ');
             msg.push_str(&job.skip_summary());
@@ -379,13 +386,32 @@ impl RoomPresets {
                 count(layout.missing_details, "item")
             ))
         }
-        Chat.notice(notice);
         self.status = msg;
+        if duplicate && job.skipped == 0 {
+            self.preview_last()?;
+        } else {
+            Chat.notice(notice);
+        }
         Ok(())
     }
 
     fn copy_view(&mut self, ui: &mut Ui) {
-        ui.title("What do you want to copy?");
+        if let Some(Picker {
+            duplicate: Some(kind),
+            pick,
+            ..
+        }) = self.picker
+        {
+            if self.duplicate_view(ui, kind, pick) {
+                self.picker = None;
+            }
+            return;
+        }
+        if self.picker.is_none() {
+            ui.title("Copy straight to preview");
+            self.duplicate_buttons(ui);
+        }
+        ui.title("Save a layout");
         ui.input("Save name", &mut self.label)
             .placeholder("Optional")
             .longest(44);
@@ -444,17 +470,20 @@ impl RoomPresets {
                     self.select_area();
                 }
             });
-            ui.text("Saves floor furniture, stacks and WIRED settings.")
-                .small();
-            ui.text("Unnamed areas go to Last copy. Whole rooms use the room ID if left unnamed.")
+            ui.text("Leave the name blank for a temporary area or an automatic room filename.")
                 .small();
         }
         if !self.status.is_empty() {
             ui.separator();
             ui.text(&self.status);
         }
-        if !self.latest.is_empty() {
+        if !self.latest.is_empty() && self.picker.is_none() {
             ui.row(|ui| {
+                if ui.button("Paste last copy").clicked()
+                    && let Err(why) = self.preview_last()
+                {
+                    self.notice(why);
+                }
                 if ui.link("Copy JSON").clicked() {
                     self.copy();
                 }
@@ -490,9 +519,7 @@ impl Events for RoomPresets {
             click.cancel();
             return;
         }
-        if let Some(picker) = &mut self.picker
-            && picker.choose(&click.target, click.tile)
-        {
+        if self.pick_copy(&click.target, click.tile) {
             click.cancel();
         }
     }
@@ -510,9 +537,7 @@ impl Events for RoomPresets {
             click.cancel();
             return;
         }
-        if let Some(picker) = &mut self.picker
-            && picker.choose(&click.target, click.tile)
-        {
+        if self.pick_copy(&click.target, click.tile) {
             click.cancel();
         }
     }
@@ -676,6 +701,35 @@ impl RoomPresets {
         }
     }
 
+    /// Copy the stack you click and preview a duplicate.
+    #[command("dupetile")]
+    fn dupe_tile(&mut self) {
+        self.duplicate_picker(Duplicate::Tile);
+    }
+
+    /// Pick two corners and preview a duplicate.
+    #[command("dupearea")]
+    fn dupe_area(&mut self) {
+        self.duplicate_picker(Duplicate::Area);
+    }
+
+    /// Open the last copy directly in the paste preview.
+    #[command("lastcopy")]
+    fn last_copy(&mut self) {
+        if !self.enter_layouts() {
+            return;
+        }
+        if !self.layout_running() && !self.latest.is_empty() {
+            self.clear_paste_preview();
+            if let Err(why) = self.preview_last() {
+                self.notice(why);
+            }
+        } else if self.latest.is_empty() {
+            self.notice("Copy a tile or area first.");
+        }
+        Self::PANEL.open();
+    }
+
     /// Open Copy to save furniture and WIRED.
     #[command("copy")]
     fn copy_command(&mut self) {
@@ -719,7 +773,7 @@ impl RoomPresets {
     }
 
     /// Choose a building tool.
-    #[window("Building Tools", width = 266)]
+    #[window("Building Tools", width = 318)]
     fn toolbox(&mut self, ui: &mut Ui) {
         if self.mover.running() || self.layout_running() {
             let (action, window) = if self.mover.running() {
@@ -736,22 +790,95 @@ impl RoomPresets {
             }
             return;
         }
-        ui.title("Copy & Paste");
-        ui.text("Save a room or area, or place a saved layout.")
+        ui.title("Duplicate");
+        self.duplicate_buttons(ui);
+        ui.text("Choose the original, then preview your copy.")
             .small();
-        ui.grid(2, |ui| {
-            if ui.button("Copy").tip(":copy").clicked() {
-                self.copy_command();
-            }
-            if ui.button("Paste").tip(":paste").clicked() {
-                self.paste_command(String::new());
+        ui.title("Quick move");
+        ui.grid(3, |ui| {
+            for (name, mode) in [
+                ("Item", mover::Quick::Item),
+                ("Stack", mover::Quick::Stack),
+                ("Area", mover::Quick::Area),
+            ] {
+                if ui
+                    .button(name)
+                    .tip("Start moving after one selection")
+                    .clicked()
+                {
+                    self.move_command();
+                    self.mover.quick(mode);
+                }
             }
         });
-        ui.title("Furniture");
-        ui.text("Reposition items, stacks or groups.").small();
-        if ui.button("Move furniture").tip(":move").clicked() {
-            self.move_command();
-        }
+        ui.grid(2, |ui| {
+            if ui
+                .button("Multi-select")
+                .tip("Combine items, stacks and areas")
+                .clicked()
+            {
+                self.move_command();
+                self.mover.edit_selection(false);
+            }
+            if ui
+                .button("Class filter")
+                .tip("Include or exclude furniture by class")
+                .clicked()
+            {
+                self.move_command();
+                self.mover.edit_selection(true);
+            }
+        });
+        ui.title("Copy & Paste");
+        ui.grid(3, |ui| {
+            if ui.button("Copy").tip("Save a room or selection").clicked() {
+                self.copy_command();
+            }
+            if ui
+                .button("Paste")
+                .tip("Browse saves or paste JSON")
+                .clicked()
+            {
+                self.paste_command(String::new());
+            }
+            let available = !self.latest.is_empty();
+            ui.enabled(available, |ui| {
+                if ui
+                    .button("Last copy")
+                    .tip("Preview your most recent copy")
+                    .clicked()
+                    && available
+                {
+                    self.last_copy();
+                }
+            });
+        });
+        ui.grid(2, |ui| {
+            if ui
+                .button("From clipboard")
+                .tip("Preview copied JSON")
+                .clicked()
+            {
+                match library::clipboard() {
+                    Ok(choice) => {
+                        self.enter_layouts();
+                        self.clear_paste_preview();
+                        self.picker = None;
+                        self.library.requested = None;
+                        self.next_tab = Some("Paste");
+                        if let Err(why) = self.start_paste(choice) {
+                            self.notice(why);
+                        }
+                        Self::PANEL.open();
+                    }
+                    Err(why) => self.notice(why),
+                }
+            }
+            if ui.button("Settings").clicked() {
+                self.copy_command();
+                self.next_tab = Some("Settings");
+            }
+        });
     }
 
     /// Reposition floor furniture.
