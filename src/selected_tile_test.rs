@@ -84,7 +84,7 @@ fn selected_tile_matches_size_and_returns_to_its_original_height_without_pickup(
         .is_cancelled()
     );
     c.open(RoomPresets::PANEL).click("Paste here");
-    c.say_yes();
+    assert!(c.question().is_none());
     c.wait(tick);
     assert!(c.did(|| Furniture.move_to(id, dest, Direction::North)));
     assert!(!c.did(|| Inventory.place_at(lamp.id, dest)));

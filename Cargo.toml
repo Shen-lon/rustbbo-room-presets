@@ -1,6 +1,6 @@
 [package]
 name = "building-tools"
-version = "1.1.1"
+version = "1.1.2"
 edition = "2024"
 authors = ["-Shenlon"]
 publish = false
@@ -13,7 +13,7 @@ description = { en = "Move furniture in groups with a live preview, or copy and 
 [package.metadata.plugin.permissions]
 packets = { en = "Read room stacking limits, save WIRED, match variable IDs and place items with saved rotation and settings." }
 inventory = { en = "Match required furniture against your inventory and confirm placement." }
-use_inventory = { en = "Place items after you confirm where to paste." }
+use_inventory = { en = "Place items when you click Paste here." }
 read_clipboard = { en = "Read a layout only when you choose From clipboard." }
 furni = { en = "Move selected floor items after confirmation, restore snapshots and return the stack tile you choose." }
 clipboard = { en = "Copy a save to the clipboard when you ask." }

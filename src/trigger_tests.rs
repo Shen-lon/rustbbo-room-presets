@@ -26,7 +26,6 @@ fn existing_trigger_on_effect_destination_blocks_confirmation_without_moving_it(
     c.when(|| Room.height(ORIGIN), Some(0.0));
     assert!(c.click_tile(ORIGIN).is_cancelled());
     c.wait(TICK);
-    c.open(RoomPresets::PANEL).click("Paste here");
     c.when(
         || Furniture.all(),
         vec![Furni {
@@ -36,7 +35,8 @@ fn existing_trigger_on_effect_destination_blocks_confirmation_without_moving_it(
             ..Default::default()
         }],
     );
-    c.say_yes();
+    c.open(RoomPresets::PANEL).click("Paste here");
+    assert!(c.question().is_none());
     c.wait(TICK);
     let panel = c.open(RoomPresets::PANEL).story();
     assert!(panel.contains("Existing trigger 9123"), "{panel}");
@@ -153,7 +153,7 @@ fn insert_trigger_under_effect_only_after_saves_and_helper_confirmation() {
         .is_cancelled()
     );
     c.open(RoomPresets::PANEL).click("Paste here");
-    c.say_yes();
+    assert!(c.question().is_none());
     c.wait(TICK);
     assert!(c.did(|| Inventory.place_at(-2, PARK)));
     let mut trigger = Furni {
@@ -305,9 +305,8 @@ fn awaiting_last_save() -> (Client<RoomPresets>, Vec<Furni>) {
     choose_empty_area(&mut c);
     assert!(c.click_tile(PARK).is_cancelled());
     c.open(RoomPresets::PANEL).click("Paste here");
-    assert!(c.question().is_some());
     assert!(!c.done().iter().any(|s| s.contains("place_at")));
-    c.say_yes();
+    assert!(c.question().is_none());
     let mut parked = Vec::new();
     for (inv, code, id, at) in [(-2, CLICK, 8301, PARK), (-3, TIMER, 7202, PARK_NEXT)] {
         c.wait(TICK);
@@ -531,6 +530,36 @@ fn unconfigured_trigger_needs_an_empty_tile_outside_the_layout_and_snapshot() {
 }
 
 #[test]
+fn spare_uses_another_part_of_the_room_when_the_trigger_neighbours_are_busy() {
+    let mut c = room(
+        json!({"furni":[{"id":1,"className":TIMER,"location":{"x":0,"y":0}}]}),
+        &[TIMER, "tile_stackmagic"],
+    );
+    c.open(RoomPresets::PANEL)
+        .tab("Settings")
+        .pick("Stacking", "Drop a spare")
+        .tab("Copy");
+    choose_empty_area(&mut c);
+    c.when(
+        || Room.tiles(),
+        vec![PARK.into(), ORIGIN.into(), (8, 9).into()],
+    );
+    for tile in [(0, 1), (2, 1), (1, 0), (1, 2)] {
+        c.when(|| Room.height(tile), Some(1.));
+    }
+    assert!(c.click_tile(PARK).is_cancelled());
+    let story = c.open(RoomPresets::PANEL).story();
+    assert!(
+        story.contains("Triggers at (1, 1)")
+            && story.contains("Stack tile at (8, 9)")
+            && story.contains("Paste here"),
+        "{story}"
+    );
+    assert!(!story.contains("Select where to drop"));
+    no_live_changes(&c);
+}
+
+#[test]
 fn tight_trigger_spot_keeps_the_triggers_and_asks_for_a_separate_spare_spot() {
     let mut c = room(
         json!({"furni":[{"id":1,"className":TIMER,"location":{"x":0,"y":0}}]}),
@@ -541,6 +570,7 @@ fn tight_trigger_spot_keeps_the_triggers_and_asks_for_a_separate_spare_spot() {
         .pick("Stacking", "Drop a spare")
         .tab("Copy");
     choose_empty_area(&mut c);
+    c.when(|| Room.tiles(), vec![PARK.into(), ORIGIN.into()]);
     for tile in [(0, 1), (2, 1), (1, 0), (1, 2)] {
         c.when(|| Room.height(tile), Some(1.0));
     }
@@ -608,7 +638,7 @@ fn spare_and_triggers_share_one_selection_and_recheck_footprints() {
             ..Default::default()
         }],
     );
-    c.say_yes();
+    assert!(c.question().is_none());
     c.wait(TICK);
     assert!(!c.done().iter().any(|s| s.contains("place_at")));
     let panel = c.open(RoomPresets::PANEL).story();
@@ -620,7 +650,7 @@ fn spare_and_triggers_share_one_selection_and_recheck_footprints() {
     // The trigger square stays selected while the user chooses the spare.
     assert!(c.click_tile((3, 2)).is_cancelled());
     c.open(RoomPresets::PANEL).click("Paste here");
-    c.say_yes();
+    assert!(c.question().is_none());
     c.wait(TICK);
     assert!(c.did(|| Inventory.place_at(-2, (3, 2))));
     placed(&mut c, owned(-2, "tile_stackmagic2"), 88, (3, 2));

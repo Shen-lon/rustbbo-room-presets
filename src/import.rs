@@ -1,4 +1,4 @@
-//! Import preview, source checks and user-confirmed placement.
+//! Paste preview, source checks and one-click placement.
 use crate::{
     area::Area,
     club::Club,
@@ -55,6 +55,16 @@ struct Partial {
     no_spare: bool,
 }
 
+/// The last fully validated document. Never cache room IDs assigned during a
+/// paste, the cart, the destination, trigger staging or the temporary tile.
+pub(crate) struct Prepared {
+    room: i32,
+    keep_links: bool,
+    bytes: Vec<u8>,
+    preset: Preset,
+    recipe: Recipe,
+}
+
 pub(crate) struct Import {
     room: i32,
     options: Options,
@@ -63,6 +73,8 @@ pub(crate) struct Import {
     stage: Stage,
     message: String,
     reader: Option<Reader>,
+    validated: Option<Vec<u8>>,
+    reusing: bool,
     preset: Preset,
     plan: Option<plan::Plan>,
     recipe: Recipe,
@@ -72,6 +84,7 @@ pub(crate) struct Import {
     cart: Cart,
     partial: Option<Box<Partial>>,
     club_status: String,
+    estimated_usage: Option<i32>,
     picker: Picking,
     expires: Duration,
     anchor: Option<Tile>,
@@ -102,24 +115,44 @@ impl Import {
         file: String,
         bytes: Vec<u8>,
         keep_links: bool,
+        cached: Option<Box<Prepared>>,
     ) -> Result<Self, String> {
+        let cached =
+            cached.filter(|p| p.room == info.id && p.keep_links == keep_links && p.bytes == bytes);
+        let reusing = cached.is_some();
+        let (reader, validated, preset, recipe) = match cached {
+            Some(p) => (None, Some(bytes), p.preset, p.recipe),
+            None => (
+                Some(Reader::new(bytes)?),
+                None,
+                Preset::default(),
+                Recipe::default(),
+            ),
+        };
         Ok(Self {
             room: info.id,
             options,
             keep_links,
             file,
-            stage: Stage::Reading,
+            stage: if reusing {
+                Stage::Inventory
+            } else {
+                Stage::Reading
+            },
             message: String::new(),
-            reader: Some(Reader::new(bytes)?),
-            preset: Preset::default(),
+            reader,
+            validated,
+            reusing,
+            preset,
             plan: None,
-            recipe: Recipe::default(),
+            recipe,
             inventory: Vec::new(),
             stock: Stock::default(),
             inventory_wait: None,
             cart: Cart::default(),
             partial: None,
             club_status: String::new(),
+            estimated_usage: None,
             picker: Picking::None,
             expires: Duration::ZERO,
             anchor: None,
@@ -138,6 +171,51 @@ impl Import {
             run: None,
             picking_up: None,
         })
+    }
+
+    pub fn into_prepared(mut self) -> Option<Box<Prepared>> {
+        let bytes = self.validated.take()?;
+        // A partial paste must never replace the complete document.
+        let (preset, recipe) = match self.partial.take() {
+            Some(part) => (part.original, part.recipe),
+            None => (self.preset, self.recipe),
+        };
+        Some(Box::new(Prepared {
+            room: self.room,
+            keep_links: self.keep_links,
+            bytes,
+            preset,
+            recipe,
+        }))
+    }
+
+    pub fn resume(&mut self, club: &mut Club) -> Result<(), String> {
+        if !self.reusing {
+            return Ok(());
+        }
+        self.preset.check_outside()?;
+        self.refresh(club);
+        self.reusing = true;
+        // A warm paste usually reaches the preview in the click event itself.
+        // Split large jobs across ticks to respect the Wasm instruction budget.
+        if self.preset.furni.len() <= 200
+            && self
+                .validated
+                .as_ref()
+                .is_some_and(|b| b.len() <= 128 * 1024)
+        {
+            for _ in 0..3 {
+                let stage = self.stage;
+                if !matches!(stage, Stage::Inventory | Stage::Stock | Stage::Allocate) {
+                    break;
+                }
+                self.step(club)?;
+                if self.stage == stage || self.inventory.len() > 1024 {
+                    break;
+                }
+            }
+        }
+        Ok(())
     }
 
     fn can_change_source(&self) -> bool {
@@ -176,6 +254,7 @@ impl Import {
     }
 
     fn refresh(&mut self, club: &mut Club) {
+        self.reusing = false;
         if let Some(full) = self.partial.take() {
             self.preset = full.original;
             self.recipe = full.recipe;
@@ -349,7 +428,7 @@ impl Import {
     // importer is still loading. Always run the same checks as a room click.
     pub fn request_origin(&mut self, tile: Tile) -> Result<(), String> {
         if !self.can_change_source() {
-            return Err("Choose a location before confirming.".into());
+            return Err("Choose a location before pasting.".into());
         }
         let info = Room
             .info()
@@ -517,7 +596,7 @@ impl Import {
             self.parking_area()
         };
         crate::space::Space::find(info, at, self.recipe.trigger_count, self.options, |t| {
-            self.reserved(t) || existing.is_some_and(|a| a.contains(t))
+            Some(t) == info.door || self.reserved(t) || existing.is_some_and(|a| a.contains(t))
         })
     }
 
@@ -532,14 +611,29 @@ impl Import {
             ..self.options
         };
         crate::space::Space::find(info, at, self.recipe.trigger_count, options, |t| {
-            self.reserved(t) || existing.is_some_and(|a| a.contains(t))
+            Some(t) == info.door || self.reserved(t) || existing.is_some_and(|a| a.contains(t))
         })
         .map(|space| space.staging)
     }
 
+    // A normal paste never needs an extra click for the temporary tile.
+    // Triggers get first choice of space. Keep them reserved during fallback.
+    fn auto_spare(&mut self, info: &RoomInfo, near: Tile) {
+        let Some(code) = self.options.spare() else {
+            return;
+        };
+        self.parking = crate::space::Space::spare(info, near, code, |t| {
+            self.reserved(t) || self.staging.as_ref().is_some_and(|s| s.contains(t))
+        });
+        if self.parking.is_none() {
+            self.pick(Picking::Spare);
+            self.message = "Couldn't find a clear spot for the stack tile.".into();
+        }
+    }
+
     fn check_spare(&self, info: &RoomInfo, at: Tile) -> Result<(), String> {
         crate::space::Space::find(info, at, 0, self.options, |t| {
-            self.reserved(t) || self.staging.as_ref().is_some_and(|s| s.contains(t))
+            Some(t) == info.door || self.reserved(t) || self.staging.as_ref().is_some_and(|s| s.contains(t))
         }).map(|_| ()).map_err(|_| format!(
             "That spot is blocked. Choose a clear, level {} space outside the layout and triggers.",
             self.options.stack_label()
@@ -617,10 +711,10 @@ impl Import {
                 }
                 Err(_) if self.options.drop_spare => {
                     self.staging = self.trigger_space(&info, tile)?;
-                    self.parking = None;
-                    self.pick(Picking::Spare);
-                    self.message = "Your trigger spot is saved.".into();
-                    return Ok(());
+                    self.auto_spare(&info, tile);
+                    if self.parking.is_none() {
+                        return Ok(());
+                    }
                 }
                 Err(why) => return Err(why),
             }
@@ -707,6 +801,10 @@ impl Import {
                 return Err("The floor plan is unavailable.".into());
             }
             self.stage = Stage::Ready;
+            if self.options.drop_spare && self.recipe.trigger_count == 0 {
+                let info = Room.info().ok_or("Room changed.")?;
+                self.auto_spare(&info, origin);
+            }
         }
         Ok(())
     }
@@ -746,7 +844,7 @@ impl Import {
         }
     }
 
-    fn begin(&mut self, club: &Club) -> Result<(), String> {
+    fn begin(&mut self, club: &mut Club) -> Result<(), String> {
         let info = Room
             .info()
             .filter(|r| r.id == self.room && allowed(r))
@@ -792,12 +890,16 @@ impl Import {
             }
             self.start_run(origin);
         }
+        if self.cart.club_count > 0 {
+            let temporary = matches!(self.cart.spare, Some(supply::Supply::Club(_)));
+            self.estimated_usage = club.start_loans(self.cart.club_count - usize::from(temporary));
+        }
         Ok(())
     }
 
     fn start_run(&mut self, origin: Tile) {
         let mut run = Run::new(origin, self.base, self.helper.clone(), self.staging.take());
-        if let Some(part) = self.partial.take() {
+        if let Some(part) = self.partial.as_ref() {
             // Same trigger isolation as a recoverable error skipped mid-paste.
             run.skipped = part.items + part.settings;
         }
@@ -806,6 +908,9 @@ impl Import {
     }
 
     fn finish(&mut self, stop: bool) {
+        if stop && let Some(run) = self.run.as_mut() {
+            run.stopping = true;
+        }
         let summary = self.run.as_ref().map_or_else(String::new, |r| r.summary());
         let action = if stop {
             "Paste stopped"
@@ -869,6 +974,12 @@ impl Import {
                     Chat.notice(format!("Paste paused. {why}"));
                 }
                 Stage::Drop => {
+                    if self.dropping.as_ref().is_some_and(|t| !t.sent()) {
+                        self.dropping = None;
+                        self.parking = None;
+                        self.stage = Stage::Ready;
+                        self.pick(Picking::Spare);
+                    }
                     self.message = why;
                 }
                 _ => {
@@ -877,6 +988,15 @@ impl Import {
                     self.end();
                 }
             }
+        } else if self.stage == Stage::End
+            && self.cart.club_count > 0
+            && self.picking_up.is_none()
+            && self
+                .run
+                .as_ref()
+                .is_some_and(|r| !r.stopping && r.skipped == 0)
+        {
+            club.finished_loans(self.estimated_usage);
         }
     }
 
@@ -976,6 +1096,8 @@ impl Import {
             Stage::Preview | Stage::Check | Stage::Ready => "Paste preview",
             Stage::Drop | Stage::Run | Stage::Return => "Pasting",
             Stage::End => "Paste summary",
+            Stage::Missing => "Paste",
+            Stage::Inventory | Stage::Stock | Stage::Allocate if self.reusing => "Paste preview",
             _ => "Checking furniture",
         });
         if self.can_change_source() {
@@ -997,6 +1119,13 @@ impl Import {
             }
             Stage::Partial | Stage::Plan | Stage::Prepare | Stage::Validate => {
                 ui.text("Checking placements and WIRED links…");
+            }
+            Stage::Inventory | Stage::Stock | Stage::Allocate if self.reusing => {
+                ui.text(if self.inventory_wait.is_some() {
+                    "Waiting for inventory to load…"
+                } else {
+                    "Preparing the preview…"
+                });
             }
             Stage::Inventory | Stage::Stock | Stage::Allocate => {
                 ui.text(match self.options.source {
@@ -1065,7 +1194,7 @@ impl Import {
                         ui.text("All items are available except the spare.").small();
                     } else {
                         ui.text(format!(
-                            "Preview {available} of {} items before you confirm.",
+                            "Preview {available} of {} items before you paste.",
                             self.preset.furni.len()
                         ))
                         .small();
@@ -1181,22 +1310,8 @@ impl Import {
                                 if ui.button("Choose trigger area").clicked() {
                                     self.pick(Picking::Area);
                                 }
-                            } else if self.options.drop_spare && self.parking.is_none() {
-                                ui.text("Select where to drop the stack tile.").bold();
-                                if ui.button("Choose stack tile spot").clicked() {
-                                    self.pick(Picking::Spare);
-                                }
-                            } else {
-                                ui.row(|ui| {
-                                    if count > 0 && ui.link("Move trigger area").clicked() {
-                                        self.pick(Picking::Area)
-                                    }
-                                    if self.options.drop_spare
-                                        && ui.link("Move stack tile spot").clicked()
-                                    {
-                                        self.pick(Picking::Spare)
-                                    }
-                                });
+                            } else if count > 0 && ui.link("Move trigger area").clicked() {
+                                self.pick(Picking::Area)
                             }
                         }
                     }
@@ -1205,46 +1320,10 @@ impl Import {
                         && (!self.recipe.needs_support || self.options.stack.is_some())
                         && (self.recipe.trigger_count == 0 || self.staging.is_some())
                     {
-                        let at = self.anchor.expect("a checked location");
-                        let mut confirm = format!(
-                            "Paste {contents} at ({}, {})? Inventory {}, BC {}.{}",
-                            at.x,
-                            at.y,
-                            self.cart.own_count,
-                            self.cart.club_count,
-                            if self.options.drop_spare {
-                                " Includes a temporary stack tile."
-                            } else {
-                                ""
-                            }
-                        );
-                        if let Some(stage) = &self.staging
-                            && let Some(t) = stage.anchor()
-                        {
-                            confirm.push_str(&format!(
-                                " Park {} on {} from ({}, {}) at height {:.2} until setup finishes.",
-                                crate::count(self.recipe.trigger_count, "trigger"), crate::count(stage.tiles.len(), "square"), t.x, t.y, stage.height
-                            ));
+                        if self.recipe.saves > 0 {
+                            ui.text("Close open WIRED editors before pasting.").small();
                         }
-                        if self.options.drop_spare
-                            && let Some(t) = self.parking
-                        {
-                            confirm.push_str(&format!(" Park the spare at ({}, {}).", t.x, t.y));
-                        }
-                        if self.preset.outside_count() > 0 {
-                            confirm.push_str(&format!(
-                                " Reuse {} to existing room items.",
-                                crate::count(self.preset.outside_count(), "WIRED link")
-                            ));
-                        }
-                        if !note.is_empty() {
-                            confirm.push(' ');
-                            confirm.push_str(&note);
-                        }
-                        confirm.push_str(
-                            " Close other WIRED editors. Stopping leaves placed items in the room.",
-                        );
-                        if ui.button("Paste here").confirm(confirm).clicked()
+                        if ui.button("Paste here").clicked()
                             && let Err(why) = self.begin(club)
                         {
                             self.message = why;
@@ -1254,16 +1333,6 @@ impl Import {
             }
             Stage::Drop => {
                 ui.text("Placing the temporary stack tile...");
-                if !self.message.is_empty()
-                    && self.dropping.as_ref().is_some_and(|t| !t.sent())
-                    && ui.button("Choose stack tile spot").clicked()
-                {
-                    self.dropping = None;
-                    self.parking = None;
-                    self.stage = Stage::Ready;
-                    self.pick(Picking::Spare);
-                    return false;
-                }
                 if !self.message.is_empty() && ui.button("Retry").clicked() {
                     self.message.clear();
                     self.dropping.as_mut().unwrap().retry();
@@ -1342,7 +1411,7 @@ impl Import {
             Stage::Reading => {
                 let r = self.reader.as_mut().unwrap();
                 if r.batch()? {
-                    self.preset = self.reader.take().unwrap().preset;
+                    self.preset = std::mem::take(&mut r.preset);
                     if !self.keep_links {
                         self.preset.forget_outside();
                     }
@@ -1371,6 +1440,7 @@ impl Import {
                     self.stock.needed = Stock::count(&self.preset, self.options).needed;
                     self.stage = Stage::Allocate;
                 } else {
+                    self.validated = self.reader.take().map(Reader::into_bytes);
                     self.refresh(club);
                 }
             }
@@ -1398,7 +1468,7 @@ impl Import {
                     return Ok(());
                 }
                 let wanted = self.stock.wanted(self.options.source);
-                if wanted.is_empty() {
+                if wanted.is_empty() || (self.reusing && club.reuse(&wanted)) {
                     self.stage = Stage::Allocate
                 } else {
                     club.begin(wanted);
@@ -1425,6 +1495,7 @@ impl Import {
                 }
             },
             Stage::Allocate => {
+                self.reusing = false;
                 self.cart = self.stock.allocate(&self.preset, self.options, club)?;
                 if self.cart.missing.is_empty() {
                     self.stock = Stock::default();
@@ -1451,6 +1522,11 @@ impl Import {
             }
             Stage::Check => self.check()?,
             Stage::Drop if self.message.is_empty() => {
+                // The room can change between the button click and the next tick.
+                if !self.dropping.as_ref().unwrap().sent() {
+                    let info = Room.info().ok_or("Room changed.")?;
+                    self.check_spare(&info, self.parking.ok_or("Missing stack tile spot.")?)?;
+                }
                 if let Some(id) = self.dropping.as_mut().unwrap().step(Clock.open_for())? {
                     let f = Furniture
                         .with_id(id.into())

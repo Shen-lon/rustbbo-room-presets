@@ -70,6 +70,8 @@ struct RoomPresets {
     #[skip]
     importing: Option<Box<import::Import>>,
     #[skip]
+    prepared: Option<Box<import::Prepared>>,
+    #[skip]
     club: club::Club,
     #[skip]
     label: String,
@@ -151,6 +153,7 @@ impl RoomPresets {
     fn clear_paste_preview(&mut self) {
         if let Some(mut job) = self.importing.take() {
             job.clear_ghosts();
+            self.prepared = job.into_prepared();
             self.club.cancel();
             self.library.invalidate();
         }
@@ -190,10 +193,18 @@ impl RoomPresets {
             return Err("You need room building rights to paste.".into());
         }
         let opts = supply::Options::from_settings(&self.source, &self.stacking, &self.stack_size);
-        let mut job = import::Import::new(info, opts, name, bytes, self.library.keep_links)?;
+        let mut job = import::Import::new(
+            info,
+            opts,
+            name,
+            bytes,
+            self.library.keep_links,
+            self.prepared.take(),
+        )?;
         if let Some(tile) = self.library.requested {
             job.request_origin(tile)?;
         }
+        job.resume(&mut self.club)?;
         self.library.requested = None;
         self.status.clear();
         self.picker = None;
@@ -310,25 +321,33 @@ impl RoomPresets {
 
     fn save(&mut self, job: Export, bytes: Vec<u8>) -> Result<(), String> {
         let layout = &job.layout;
-        let file = export::file_name(&self.label, job.room, &Storage.names())?;
+        let temporary = layout.area.is_some() && self.label.trim().is_empty();
         // The SDK's single-message limit also includes the filename and call
         // envelope. Keep a copy so a full storage folder doesn't lose the work.
-        if bytes.len() > plugins::files::LARGEST - 128 {
+        if !temporary && bytes.len() > plugins::files::LARGEST - 128 {
             return Err("This save exceeds the 8 MB limit.".into());
         }
         self.latest = bytes;
-        if !Storage.write_bytes(&file, &self.latest) {
-            self.last.clear();
-            return Err("File could not be saved. Check the 8 MB storage limit. Use Copy JSON now to keep this copy.".into());
-        }
-        self.last = file;
-        self.library.invalidate();
+        self.last.clear();
+        let summary = contents(layout.floor_count(), layout.completed - job.skipped);
+        let (notice, mut msg) = if temporary {
+            (
+                "Area copied. Use Last copy to paste.".to_owned(),
+                format!("Copied {summary} to Last copy. No file saved."),
+            )
+        } else {
+            let file = export::file_name(&self.label, job.room, &Storage.names())?;
+            if !Storage.write_bytes(&file, &self.latest) {
+                return Err("File could not be saved. Check the 8 MB storage limit. Use Copy JSON now to keep this copy.".into());
+            }
+            self.last = file;
+            self.library.invalidate();
+            (
+                format!("Saved {}.", self.last),
+                format!("Saved {} ({summary}).", self.last),
+            )
+        };
         self.label.clear();
-        let mut msg = format!(
-            "Saved {} ({}).",
-            self.last,
-            contents(layout.floor_count(), layout.completed - job.skipped)
-        );
         if job.skipped > 0 {
             msg.push(' ');
             msg.push_str(&job.skip_summary());
@@ -338,7 +357,7 @@ impl RoomPresets {
         }
         if layout.saved_links > 0 {
             msg.push_str(&format!(
-                " Saved {} by ID.",
+                " Kept {} by ID.",
                 count(layout.saved_links, "outside link")
             ));
         }
@@ -360,7 +379,7 @@ impl RoomPresets {
                 count(layout.missing_details, "item")
             ))
         }
-        Chat.notice(format!("Saved {}.", self.last));
+        Chat.notice(notice);
         self.status = msg;
         Ok(())
     }
@@ -368,7 +387,7 @@ impl RoomPresets {
     fn copy_view(&mut self, ui: &mut Ui) {
         ui.title("What do you want to copy?");
         ui.input("Save name", &mut self.label)
-            .placeholder("Optional (uses room ID)")
+            .placeholder("Optional")
             .longest(44);
         if let Some(picker) = self.picker {
             match picker.pick {
@@ -390,8 +409,16 @@ impl RoomPresets {
                     ui.text(area.label()).bold();
                     ui.text("Includes stacks and links to furniture outside the area.")
                         .small();
+                    let temporary = self.label.trim().is_empty();
+                    if temporary {
+                        ui.text("Use Last copy to paste. Enter a name to save a file.")
+                            .small();
+                    }
                     ui.row(|ui| {
-                        if ui.button("Save").clicked() {
+                        if ui
+                            .button(if temporary { "Copy area" } else { "Save" })
+                            .clicked()
+                        {
                             if Room.info().is_none_or(|r| r.id != picker.room) {
                                 self.picker = None;
                                 self.notice("Room changed. Select the area again.");
@@ -419,7 +446,8 @@ impl RoomPresets {
             });
             ui.text("Saves floor furniture, stacks and WIRED settings.")
                 .small();
-            ui.text("Find your saves on the Paste tab.").small();
+            ui.text("Unnamed areas go to Last copy. Whole rooms use the room ID if left unnamed.")
+                .small();
         }
         if !self.status.is_empty() {
             ui.separator();
@@ -547,6 +575,8 @@ impl Events for RoomPresets {
 
     fn room_left(&mut self, _left: &RoomLeft) {
         self.mover.leave_room();
+        self.prepared = None;
+        self.club.forget_usage();
         self.library.requested = None;
         if let Some(mut job) = self.importing.take() {
             job.clear_ghosts();
@@ -773,7 +803,7 @@ impl RoomPresets {
                 &mut self.ghost_style,
                 &mut self.changing_settings,
             ) {
-                self.importing = None;
+                self.prepared = self.importing.take().and_then(|job| job.into_prepared());
                 self.library.invalidate();
                 self.next_tab = Some("Paste");
             }

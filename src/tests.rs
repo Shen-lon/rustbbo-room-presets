@@ -371,6 +371,64 @@ fn builder(items: Vec<Furni>) -> Client<RoomPresets> {
 }
 
 #[test]
+fn area_without_a_name_replaces_last_copy_but_never_creates_a_file() {
+    let mut c = builder(vec![item(1, "lamp", 1), item(2, "chair", 2)]);
+    c.room_is_mine();
+    c.has_furni("lamp");
+    c.has_furni("tile_stackmagic");
+    let panel = RoomPresets::PANEL;
+    c.open(panel).click("Save whole room");
+    c.wait(Duration::from_secs(2));
+    assert_eq!(c.plugin().last, "room-1.json");
+    let whole = c.plugin().latest.clone();
+    assert_eq!(Storage.read_bytes("room-1.json").unwrap(), whole);
+    c.forget();
+    c.open(panel).write("Save name", "   ").click("Select area");
+    c.click_tile((1, 8));
+    c.open(panel).click("Use just this tile").click("Copy area");
+    c.wait(Duration::from_secs(2));
+    assert!(!c.done().iter().any(|s| s.contains("Storage.write_bytes")));
+    assert!(c.plugin().last.is_empty());
+    assert_eq!(Storage.names(), ["room-1.json"]);
+    assert_eq!(Storage.read_bytes("room-1.json").unwrap(), whole);
+    let text = String::from_utf8(c.plugin().latest.clone()).unwrap();
+    let value: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(value["furni"].as_array().unwrap().len(), 1);
+    assert_eq!(value["furni"][0]["className"], "lamp");
+    assert!(c.open(panel).shows("No file saved"));
+    c.open(panel).click("Copy JSON");
+    assert!(c.did(|| Clipboard.write(&text)));
+    c.open(panel).tab("Paste").click("Last copy");
+    c.wait(Duration::from_secs(3));
+    assert!(c.open(panel).shows("1 tile, 1 item"));
+    assert!(!c.done().iter().any(|s| s.contains("place_at")));
+}
+
+#[test]
+fn named_areas_save_files_but_unnamed_command_copies_do_not() {
+    let mut c = builder(vec![item(1, "lamp", 1)]);
+    c.open(RoomPresets::PANEL).click("Select area");
+    c.click_tile((1, 8));
+    c.click_tile((3, 8));
+    c.open(RoomPresets::PANEL)
+        .write("Save name", "Lamp group")
+        .click("Save");
+    c.wait(Duration::from_secs(2));
+    assert_eq!(c.plugin().last, "Lamp-group.json");
+    assert_eq!(
+        Storage.read_bytes("Lamp-group.json").as_ref(),
+        Some(&c.plugin().latest)
+    );
+    c.forget();
+    c.command(":copyarea 1 8 1 8");
+    c.wait(Duration::from_secs(2));
+    assert!(c.plugin().last.is_empty());
+    assert!(!c.plugin().latest.is_empty());
+    assert!(!c.done().iter().any(|s| s.contains("Storage.write_bytes")));
+    assert_eq!(Storage.names(), ["Lamp-group.json"]);
+}
+
+#[test]
 fn picker_includes_corners_and_stacks_and_only_captures_two_clicks() {
     let mut far = item(905, "lamp", 9);
     far.tile = Some((9, 9).into());
@@ -392,7 +450,7 @@ fn picker_includes_corners_and_stacks_and_only_captures_two_clicks() {
     assert!(!c.click_tile((3, 4)).is_cancelled());
     let picked = Area::between((6, 7).into(), (9, 8).into());
     assert_eq!(c.plugin().picker.unwrap().pick, Pick::Ready(picked));
-    c.open(RoomPresets::PANEL).click("Save");
+    c.open(RoomPresets::PANEL).click("Copy area");
     c.wait(Duration::from_secs(1));
     assert!(c.plugin().picker.is_none());
     assert!(!c.happens(variables(true)).is_cancelled());
@@ -422,7 +480,7 @@ fn single_tile_uses_furni_anchor_and_skips_adjacent_stack() {
     );
     c.open(RoomPresets::PANEL)
         .click("Use just this tile")
-        .click("Save");
+        .click("Copy area");
     c.wait(Duration::from_secs(2));
     let v: Value = serde_json::from_slice(&c.plugin().latest).unwrap();
     assert_eq!(v["furni"].as_array().unwrap().len(), 2);

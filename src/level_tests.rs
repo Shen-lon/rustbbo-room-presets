@@ -41,7 +41,7 @@ fn park_pair(second_z: f32) -> (Client<RoomPresets>, [Furni; 2]) {
         .is_cancelled()
     );
     c.open(RoomPresets::PANEL).click("Paste here");
-    c.say_yes();
+    assert!(c.question().is_none());
     c.wait(TICK);
     let make = |id: i32, code: &str, height| Furni {
         id: id.into(),

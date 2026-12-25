@@ -3,12 +3,13 @@
 //! warehouse uses the same CatalogIndex/CatalogPage events with BUILDERS_CLUB.
 //! Public offer hints only locate pages. This module never purchases
 //! anything and does not suppress any native catalog or membership dialogs.
-use plugins::prelude::{Duration, Incoming, Outgoing, PacketIn};
+use plugins::prelude::{Clock, Duration, Incoming, Outgoing, PacketIn};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 mod cache;
 
 const WAREHOUSE: &str = "BUILDERS_CLUB";
 const WAIT: Duration = Duration::from_secs(6);
+const REPEAT: Duration = Duration::from_secs(60);
 
 // The SDK exposes a class code, but no numeric floor type. Take only the
 // code, floor type and BC offer hint from public furnidata. A BC offer ID
@@ -79,17 +80,18 @@ pub(crate) struct Club {
     skipped: usize,
     limit: Option<i32>,
     count: Option<i32>,
+    reusable_until: Option<Duration>,
 }
 
 impl Club {
     pub fn begin(&mut self, mut wanted: BTreeSet<String>) {
         self.cancel();
+        self.forget_usage();
         if !wanted.is_empty() {
             self.cache.take_matches(&mut wanted, &mut self.offers);
             if !wanted.is_empty() {
                 self.lookup = Lookup::for_classes(&wanted);
             }
-            self.count = None;
             self.wanted = wanted;
             self.scan = Scan::Start;
         }
@@ -97,7 +99,41 @@ impl Club {
 
     pub fn invalidate(&mut self) {
         self.cancel();
+        self.forget_usage();
         self.cache.clear();
+    }
+
+    pub fn forget_usage(&mut self) {
+        self.count = None;
+        self.reusable_until = None;
+    }
+
+    // Only the same prepared save can use this fast path. Explicit refresh,
+    // edited saves, unknown offers and an expired allowance use begin().
+    pub fn reuse(&mut self, wanted: &BTreeSet<String>) -> bool {
+        if self
+            .reusable_until
+            .is_none_or(|end| Clock.open_for() >= end)
+            || (self.limit.is_some() && self.count.is_none())
+        {
+            return false;
+        }
+        let mut missing = wanted.clone();
+        self.cache.take_matches(&mut missing, &mut self.offers);
+        missing.is_empty()
+    }
+
+    pub fn start_loans(&mut self, permanent: usize) -> Option<i32> {
+        // A stopped or interrupted job must refresh usage on the next paste.
+        self.reusable_until = None;
+        self.count.map(|n| n.saturating_add(permanent as i32))
+    }
+
+    pub fn finished_loans(&mut self, estimate: Option<i32>) {
+        // Count broadcasts can arrive before placement acknowledgements.
+        // Never charge the same loan twice or count a returned spare.
+        self.count = self.count.max(estimate);
+        self.reusable_until = Some(Clock.open_for() + REPEAT);
     }
 
     pub fn cancel(&mut self) {
@@ -161,6 +197,7 @@ impl Club {
                 }
             }
             Scan::Cached(deadline) if self.count.is_some() || now >= *deadline => {
+                self.reusable_until = Some(now + REPEAT);
                 self.scan = Scan::Idle;
                 return Ok(true);
             }
@@ -179,6 +216,7 @@ impl Club {
                         &self.wanted,
                         self.pages.is_empty() && self.skipped == 0,
                     );
+                    self.reusable_until = Some(now + REPEAT);
                     self.scan = Scan::Idle;
                     return Ok(true);
                 }
@@ -505,6 +543,106 @@ mod tests {
             })
         );
         assert!(club.offer("chair").is_none());
+    }
+
+    #[test]
+    fn repeat_paste_uses_saved_offers_and_charges_the_confirmed_loan_once() {
+        use crate::RoomPresets;
+        use plugins::prelude::{Camera, Cancel, Furni, FurniAdded, Wired, Zoom};
+        let json =
+            serde_json::json!({"furni":[{"id":1,"className":"chair*4","location":{"x":0,"y":0}}]});
+        let mut c = Client::with(RoomPresets {
+            source: "Builders' Club only".into(),
+            stacking: crate::supply::NATURAL.into(),
+            latest: json.to_string().into_bytes(),
+            ..Default::default()
+        });
+        c.room_is_mine();
+        c.when(|| Wired.can_edit(), true);
+        c.when(|| Camera.zoom(), Zoom::Normal);
+        c.when(|| Camera.is_mirrored(), false);
+        let class = FurniClass {
+            code: "chair*4".to_owned(),
+            width: 1,
+            length: 1,
+            ..Default::default()
+        };
+        c.when(|| Furniture.class_named("chair*4"), Some(class.clone()));
+        crate::import_tests::mock_preview(&mut c, &json, (3, 4), 0.);
+        let tick = Duration::from_secs(1);
+        c.open(RoomPresets::PANEL).tab("Paste").click("Last copy");
+        c.wait(Duration::from_secs(3));
+        assert!(c.did(|| Outgoing::GetCatalogIndex.send(WAREHOUSE)));
+        c.happens(event(Incoming::BuildersClubSubscriptionStatus, (10, 10, 0)));
+        c.happens(event(Incoming::BuildersClubFurniCount, 8));
+        c.happens(index(WAREHOUSE));
+        c.wait(tick);
+        c.happens(page(8, WAREHOUSE));
+        c.wait(tick);
+        assert!(c.click_tile((3, 4)).is_cancelled());
+        c.wait(tick);
+        c.open(RoomPresets::PANEL).click("Paste here");
+        assert!(c.question().is_none());
+        c.wait(tick);
+        assert!(
+            c.did(|| Outgoing::BuildersClubPlaceRoomItem.send((8, 11, "variant", 3, 4, 0, false)))
+        );
+        let chair = Furni {
+            id: (i32::MAX - 100).into(),
+            class,
+            tile: Some((3, 4).into()),
+            ..Default::default()
+        };
+        c.when(|| Furniture.with_id(chair.id), Some(chair.clone()));
+        c.happens(event(Incoming::BuildersClubFurniCount, 9));
+        c.happens(FurniAdded { furni: chair });
+        c.wait(tick);
+        let story = c.open(RoomPresets::PANEL).story();
+        assert!(story.contains("Paste complete"), "{story}");
+        assert_eq!(c.plugin().club.remaining(), Some(1));
+        c.open(RoomPresets::PANEL).click("Back");
+        c.forget();
+        c.open(RoomPresets::PANEL).tab("Paste").click("Last copy");
+        let story = c.open(RoomPresets::PANEL).story();
+        assert!(
+            story.contains("Paste preview") && story.contains("1 from BC"),
+            "{story}"
+        );
+        assert!(!c.done().iter().any(|s| s.contains("Packets.send")));
+        c.happens(event(Incoming::BuildersClubFurniCount, 10));
+        c.click_tile((3, 4));
+        c.wait(tick);
+        c.open(RoomPresets::PANEL).click("Paste here");
+        c.wait(tick);
+        assert!(c.open(RoomPresets::PANEL).shows("capacity changed"));
+        assert!(!c.done().iter().any(|s| s.contains("Packets.send")));
+    }
+
+    #[test]
+    fn short_lived_usage_is_retired_by_a_new_loan_and_expires() {
+        let mut c = Client::with(crate::RoomPresets::default());
+        let mut club = Club {
+            count: Some(4),
+            limit: Some(9),
+            ..Default::default()
+        };
+        let codes = BTreeSet::from(["chair*4".to_owned()]);
+        club.begin(codes.clone());
+        club.step(Duration::ZERO).unwrap();
+        club.receive(&event(Incoming::BuildersClubFurniCount, 4));
+        club.receive(&index(WAREHOUSE));
+        club.step(Duration::ZERO).unwrap();
+        club.receive(&page(8, WAREHOUSE));
+        assert!(club.step(Duration::ZERO).unwrap());
+        let estimate = club.start_loans(2);
+        club.cancel();
+        assert!(!club.reuse(&codes));
+        club.finished_loans(estimate);
+        assert_eq!(club.remaining(), Some(3));
+        assert!(club.reuse(&codes));
+        club.cancel();
+        c.wait(REPEAT + Duration::from_secs(1));
+        assert!(!club.reuse(&codes));
     }
 
     #[test]

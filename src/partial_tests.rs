@@ -15,7 +15,7 @@ fn preview_available(c: &mut Client<RoomPresets>) {
 }
 
 #[test]
-fn partial_paste_keeps_offsets_duplicates_and_confirmation() {
+fn partial_paste_keeps_offsets_and_duplicates_with_one_click() {
     let save = json!({"furni":[
         {"id":34,"className":"chair","location":{"x":0,"y":0}},
         {"id":73,"className":"lamp","location":{"x":2,"y":0}},
@@ -39,13 +39,8 @@ fn partial_paste_keeps_offsets_duplicates_and_confirmation() {
         .height(0.0);
     assert!(changed(&c, 1001, &expected, Paint::new().opacity(60)));
     c.open(RoomPresets::PANEL).click("Paste here");
-    let prompt = c.question().unwrap();
-    assert!(
-        prompt.contains("Paste 1 item") && prompt.contains("Skipping 2 missing items"),
-        "{prompt}"
-    );
     no_live_changes(&c);
-    c.say_yes();
+    assert!(c.question().is_none());
     c.wait(SECOND);
     assert!(c.did(|| Inventory.place_at(-1, (5, 4))));
     placed(&mut c, owned(-1, "lamp"), 9011, (5, 4));
@@ -162,8 +157,7 @@ fn broken_trigger_is_placed_but_never_configured_or_released() {
     c.open(RoomPresets::PANEL).click("Choose trigger area");
     assert!(c.click_tile(park).is_cancelled());
     c.open(RoomPresets::PANEL).click("Paste here");
-    assert!(c.question().unwrap().contains("Triggers stay parked"));
-    c.say_yes();
+    assert!(c.question().is_none());
     c.wait(SECOND);
     assert!(c.did(|| Inventory.place_at(-1, park)));
     placed(&mut c, owned(-1, trigger), 3890, park);

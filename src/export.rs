@@ -54,7 +54,7 @@ impl Export {
             return "Reading floor heights...".into();
         }
         if self.layout.next().is_none() {
-            return "Saving...".into();
+            return "Finishing copy...".into();
         }
         if !self.got_variables {
             return "Reading room variables...".into();

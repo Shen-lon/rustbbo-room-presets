@@ -1,14 +1,70 @@
 //! A single click reserves a level area for triggers and a spare stack tile.
 use crate::{area::Area, placement, staging::Staging, supply::Options};
 use plugins::prelude::*;
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 pub(crate) struct Space {
     pub staging: Option<Staging>,
     pub spare: Option<Tile>,
 }
 
+fn occupied_tiles(room: &RoomInfo) -> BTreeSet<Tile> {
+    let mut occupied = BTreeSet::new();
+    for item in Furniture.all() {
+        let Some(t) = item.tile.filter(|_| !item.id.on_wall) else {
+            continue;
+        };
+        let (w, h) = placement::dimensions(&item.class, item.direction);
+        for x in t.x.max(0)..t.x.saturating_add(w).min(room.width) {
+            for y in t.y.max(0)..t.y.saturating_add(h).min(room.length) {
+                occupied.insert(Tile { x, y });
+            }
+        }
+    }
+    occupied
+}
+
 impl Space {
+    /// Pick the nearest empty, level footprint. Reuse the room snapshot for
+    /// the entire search, including rugs and rotated pieces that overhang it.
+    pub fn spare(
+        room: &RoomInfo,
+        near: Tile,
+        code: &str,
+        reserved: impl Fn(Tile) -> bool,
+    ) -> Option<Tile> {
+        let (w, h) = placement::stack_size(code)?;
+        let occupied = occupied_tiles(room);
+        let mut available: Vec<_> = Room
+            .tiles()
+            .into_iter()
+            .filter(|&t| Some(t) != room.door && !reserved(t) && !occupied.contains(&t))
+            .collect();
+        available.sort_unstable_by_key(|t| ((t.x - near.x).abs() + (t.y - near.y).abs(), t.y, t.x));
+        let floor: BTreeSet<_> = available.iter().copied().collect();
+        let mut levels = BTreeMap::new();
+        let mut level = |tile| {
+            *levels.entry(tile).or_insert_with(|| {
+                Room.floor_height(tile)
+                    .filter(|z| z.is_finite() && *z >= 0.0 && Room.height(tile) == Some(*z))
+            })
+        };
+        available.into_iter().find(|&at| {
+            if at.x + w > room.width || at.y + h > room.length {
+                return false;
+            }
+            let cells =
+                || (at.x..at.x + w).flat_map(|x| (at.y..at.y + h).map(move |y| Tile { x, y }));
+            if !cells().all(|t| floor.contains(&t)) {
+                return false;
+            }
+            let Some(z) = level(at) else {
+                return false;
+            };
+            cells().all(|t| level(t) == Some(z))
+        })
+    }
+
     pub fn find(
         room: &RoomInfo,
         start: Tile,
@@ -21,18 +77,7 @@ impl Space {
             .floor_height(start)
             .filter(|z| z.is_finite() && *z >= 0.0)
             .ok_or("Choose a clear, level tile.")?;
-        let mut occupied = BTreeSet::new();
-        for item in Furniture.all() {
-            let Some(t) = item.tile.filter(|_| !item.id.on_wall) else {
-                continue;
-            };
-            let (w, h) = placement::dimensions(&item.class, item.direction);
-            for x in t.x.max(0)..t.x.saturating_add(w).min(room.width) {
-                for y in t.y.max(0)..t.y.saturating_add(h).min(room.length) {
-                    occupied.insert(Tile { x, y });
-                }
-            }
-        }
+        let occupied = occupied_tiles(room);
         let free = |t: Tile| {
             t.x >= 0
                 && t.y >= 0
@@ -126,6 +171,30 @@ mod tests {
     use super::*;
     use crate::RoomPresets;
     use plugins::testing::Client;
+
+    #[test]
+    fn auto_spare_avoids_overhangs_doors_snapshot_and_uneven_tiles() {
+        let mut c = Client::with(RoomPresets::default());
+        c.change_room(|r| {
+            r.width = 8;
+            r.length = 2;
+        });
+        let room = Room.info().unwrap();
+        let mut rug = Furni {
+            tile: Some((1, 1).into()),
+            ..Default::default()
+        };
+        rug.class.width = 2;
+        rug.class.length = 1;
+        c.when(|| Furniture.all(), vec![rug]);
+        c.when(|| Room.floor_height((3, 0)), Some(2.0));
+        c.when(|| Room.height((3, 0)), Some(2.0));
+        let spot = Space::spare(&room, (0, 0).into(), "tile_stackmagic2", |t| {
+            t == (4, 1).into()
+        });
+        assert_eq!(spot, Some((5, 0).into()));
+        assert!(Space::spare(&room, (0, 0).into(), "tile_stackmagic2", |t| t.x >= 4).is_none());
+    }
 
     #[test]
     fn natural_staging_uses_only_connected_empty_squares_on_the_chosen_level() {

@@ -60,6 +60,10 @@ impl Reader {
         self.at as f32 / self.bytes.len() as f32
     }
 
+    pub fn into_bytes(self) -> Vec<u8> {
+        self.bytes
+    }
+
     fn take(&mut self, c: u8) -> bool {
         while matches!(self.bytes.get(self.at), Some(b'\r' | b'\n' | b' ' | b'\t')) {
             self.at += 1

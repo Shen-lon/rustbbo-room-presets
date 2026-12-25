@@ -4,7 +4,7 @@ By **-Shenlon**. Move a selection with a live preview, copy part or all of a roo
 
 ## Install
 
-Version 1.1.1 uses the plugin API from [Rustbbo 1.1.7](https://github.com/michyaraque/rustbbo/commit/15526b93e9202a13b0f01126b284fc34ca297044). Close Rustbbo, place `building-tools.plugin` in its `plugins` folder, and enable **Building Tools** under **Installed** after reviewing its permissions. Type `:build` to open the toolbox.
+Version 1.1.2 uses the plugin API from [Rustbbo 1.1.7](https://github.com/michyaraque/rustbbo/commit/15526b93e9202a13b0f01126b284fc34ca297044). Close Rustbbo, place `building-tools.plugin` in its `plugins` folder, and enable **Building Tools** under **Installed** after reviewing its permissions. Type `:build` to open the toolbox.
 
 If you already have Building Tools, replace only `building-tools.plugin`. Your saves and settings stay in place.
 
@@ -51,23 +51,25 @@ Use **Pick to include** or **Pick to exclude** and click a floor item to copy it
 
 ## Copy
 
-1. In a room you can edit, type `:copy` and enter a **Save name**. Leave it blank to use the room ID. Spaces become dashes and repeated names get a number, so older saves stay intact.
-2. Choose **Save whole room**, or **Select area** and click two opposite corners. For a single stack click the first tile and choose **Use just this tile**. Check the selection and press **Save**.
-3. Open **Paste** to see your saves. **Copy JSON** puts the latest copy on your clipboard.
+1. In a room you can edit, type `:copy`. **Save whole room** always creates a file, using the room ID if **Save name** is blank. Spaces become dashes and repeated filenames get a number.
+2. For part of a room, choose **Select area** and click two opposite corners. For a single stack click the first tile and choose **Use just this tile**. Leave the name blank and press **Copy area** for a temporary copy. Enter a name and press **Save** to keep a JSON file.
+3. Use **Paste** → **Last copy** to paste your latest copy, or **Copy JSON** to put it on the clipboard. Temporary copies stay in memory until another copy replaces them or the plugin shuts down.
 
 Copies include floor furniture anchored inside the selection. Wall items are skipped. Area copies automatically record WIRED links to floor items outside the area by their original room IDs. A whole-room copy uses local IDs throughout.
 
 ## Paste
 
-1. Type `:paste`. Choose a save by name, **Last copy** or **From clipboard**. A search field appears when there are more than five saves.
+1. Type `:paste`. Choose a save by name or use **From clipboard**. After you copy something, the **Last copy** button appears next to **From clipboard**. A search field appears when there are more than five saves.
 2. **Keep outside links** starts on. Turn it off before opening the save if you only want links within the copy, especially in a different room. The original file stays intact.
 3. Click the starting tile, or enter X and Y and select **Preview here**. Up to 199 items appear as translucent ghosts at their saved heights, rotations and states. Larger layouts show a footprint. Use **Preview options** for opacity, outlines, flat previews and height labels.
-4. Choose a temporary spot for triggers if asked. A spare stack tile goes next to them when it fits. If it needs a separate spot, click a clear, level space for the full tile. The trigger spot stays selected.
-5. Check the preview and confirm **Paste here**. Variables and their add-ons go first. Triggers stay away from the rest of the layout until WIRED setup succeeds.
+4. Choose a temporary spot for triggers if asked. **Drop a spare** automatically finds a clear, level spot for the whole stack tile, preferably beside the triggers. If no spot fits or the chosen spot becomes blocked, click a clear spot yourself. The trigger spot stays selected.
+5. Check the preview and close any WIRED editors. **Paste here** starts placing items immediately. Variables and their add-ons go first. Triggers stay away from the rest of the layout until WIRED setup succeeds. Stopping leaves placed items in the room.
+
+To paste again, go **Back** and select the same save. The plugin keeps the last prepared layout in memory while you stay in the room. It reuses the parsed JSON and WIRED plan when the contents and **Keep outside links** match. It assigns fresh inventory IDs, rechecks outside links and verifies each new destination. Larger layouts can take a few ticks to prepare.
 
 ### When furniture is missing
 
-Select **Paste the preset anyway** to preview just the available pieces. Check the skipped counts, choose a location and confirm **Paste here**. Changing the furniture source checks the original save again. The file stays intact.
+Select **Paste the preset anyway** to preview just the available pieces. Check the skipped counts, choose a location and click **Paste here**. Changing the furniture source checks the original save again. The file stays intact.
 
 - Each piece keeps its saved coordinates. If you have only some copies of a class, the first copies in file order are used.
 - A WIRED box with a missing target or variable is placed without that setting. Other valid settings still run. Triggers stay parked for review when any pieces or settings are skipped.
@@ -87,7 +89,7 @@ The optional `outside` field on a WIRED row records the room ID, original select
 - **Use a stack tile in the room** lets you select an existing tile of the chosen size. It returns to its starting position after use.
 - **Don't use a stack tile** uses natural stacking. Some heights need a helper. With a helper, triggers share a square at one height. Otherwise each trigger needs a connected free square on the same level.
 
-BC matches are cached per hotel for six hours. A missing item is cached for ten minutes only after a complete scan. The plugin still checks your current BC allowance. **Settings** > **Refresh BC catalog** clears saved offers for that hotel. The next BC check looks them up again.
+BC matches are cached per hotel for six hours. A missing item is cached for ten minutes only after a complete scan. Immediate repeats can reuse BC usage for up to 60 seconds, accounting for completed loans and incoming count updates. The hotel may still show its own BC warning. **Settings** > **Refresh BC catalog** clears saved offers for that hotel. The next BC check looks them up again.
 
 ## If a step fails
 
@@ -107,7 +109,7 @@ BC matches are cached per hotel for six hours. A missing item is cached for ten 
 | `:abortmove` | Cancel a preview or stop moving |
 | `:copy` | Open Copy |
 | `:copyall` | Save the whole room |
-| `:copyarea 4 3 8 6` | Save a rectangle between two corners |
+| `:copyarea 4 3 8 6` | Copy an area to Last copy. A name in the Copy tab also saves a file |
 | `:paste` | Browse saves |
 | `:paste balcony 5 11` | Preview balcony.json at a chosen location |
 | `:paste 5 11` | Choose coordinates for a save or move an open preview |

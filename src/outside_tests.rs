@@ -52,7 +52,7 @@ fn area_always_keeps_outside_links_and_export_all_still_remaps_everything() {
     c.open(RoomPresets::PANEL).click("Select area");
     assert!(c.click_tile((9, 8)).is_cancelled());
     assert!(c.click_tile((9, 8)).is_cancelled());
-    c.open(RoomPresets::PANEL).click("Save");
+    c.open(RoomPresets::PANEL).click("Copy area");
     let partial = complete(&mut c);
     assert_eq!(partial["furni"].as_array().unwrap().len(), 1);
     let addon = &partial["wired"]["addons"][0];
@@ -188,7 +188,7 @@ fn import_rechecks_outside_links_before_dropping_and_again_before_saving() {
             "secondItems":[{"index":0,"furniId":2,"className":"chair"}]
         }}]}
     });
-    for remove in ["at confirmation", "after drop", "never", "ignore outside"] {
+    for remove in ["before click", "after drop", "never", "ignore outside"] {
         let mut c = Client::with(RoomPresets::default());
         c.room_is_mine();
         c.when(|| Wired.can_edit(), true);
@@ -213,13 +213,13 @@ fn import_rechecks_outside_links_before_dropping_and_again_before_saving() {
         c.wait(Duration::from_secs(3));
         assert!(c.click_tile((3, 4)).is_cancelled());
         c.wait(Duration::from_secs(1));
-        c.open(RoomPresets::PANEL).click("Paste here");
-        if remove == "at confirmation" {
+        if remove == "before click" {
             c.when(|| Furniture.with_id(1.into()), None);
         }
-        c.say_yes();
+        c.open(RoomPresets::PANEL).click("Paste here");
+        assert!(c.question().is_none());
         c.wait(Duration::from_secs(1));
-        if remove == "at confirmation" {
+        if remove == "before click" {
             assert!(!c.did(|| Inventory.place_at(owned.id, (3, 4))));
             continue;
         }

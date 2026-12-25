@@ -6,6 +6,8 @@ use serde_json::{Value, json};
 
 #[path = "partial_tests.rs"]
 mod partial_tests;
+#[path = "repeat_tests.rs"]
+mod repeat_tests;
 #[path = "trigger_tests.rs"]
 mod trigger_tests;
 
@@ -390,11 +392,11 @@ fn typed_coordinates_preview_and_editing_clears_the_old_destination() {
         .click("Preview here");
     c.wait(Duration::from_secs(1));
     assert!(c.draws("Start (0, 0)"));
-    c.open(RoomPresets::PANEL).click("Paste here");
-    assert!(c.question().unwrap().contains("(0, 0)"));
+    assert!(c.open(RoomPresets::PANEL).shows("Starting tile (0, 0)"));
     assert!(!c.did(|| Inventory.place_at(-1, (0, 0))));
     c.forget();
-    c.say_yes();
+    c.open(RoomPresets::PANEL).click("Paste here");
+    assert!(c.question().is_none());
     assert!(c.did(|| GhostId(804).remove()));
     c.when(|| Room.height((0, 0)), Some(0.0));
     c.wait(Duration::from_millis(400));
@@ -518,7 +520,12 @@ fn copy_paste_defaults_and_folder_navigation() {
     c.wait(Duration::from_secs(3));
     assert!(c.click_tile((3, 4)).is_cancelled());
     c.wait(Duration::from_secs(1));
-    assert!(c.open(RoomPresets::PANEL).shows("Choose stack tile spot"));
+    let story = c.open(RoomPresets::PANEL).story();
+    assert!(
+        story.contains("Stack tile at") && story.contains("Paste here"),
+        "{story}"
+    );
+    assert!(!story.contains("Choose stack tile spot"));
     no_live_changes(&c);
     c.open(RoomPresets::PANEL).click("Back");
     c.when(
@@ -733,7 +740,28 @@ fn spare_uses_a_separate_inventory_id_and_is_returned() {
     load(&mut c);
     assert!(c.click_tile((5, 5)).is_cancelled());
     c.wait(Duration::from_secs(1));
-    c.open(RoomPresets::PANEL).click("Choose stack tile spot");
+    // A flat rug covers the automatically chosen spot before the click.
+    let panel = c.open(RoomPresets::PANEL).story();
+    assert!(
+        panel.contains("Paste here") && !panel.contains("Choose stack tile spot"),
+        "{panel}"
+    );
+    let mut rug = owned(-8, "rug").class;
+    rug.width = 12;
+    rug.length = 12;
+    c.when(
+        || Furniture.all(),
+        vec![Furni {
+            id: 121.into(),
+            class: rug,
+            tile: Some((0, 0).into()),
+            ..Default::default()
+        }],
+    );
+    c.open(RoomPresets::PANEL).click("Paste here");
+    assert!(c.question().is_none());
+    no_live_changes(&c);
+    c.when(|| Furniture.all(), Vec::new());
     // Its upper-right edge overlaps the layout, so it must remain in pick mode.
     assert!(c.click_tile((4, 4)).is_cancelled());
     assert!(
@@ -742,9 +770,8 @@ fn spare_uses_a_separate_inventory_id_and_is_returned() {
     );
     assert!(c.click_tile((1, 1)).is_cancelled());
     c.open(RoomPresets::PANEL).click("Paste here");
-    assert!(c.question().is_some());
     assert!(!c.did(|| Inventory.place_at(-2, (1, 1))));
-    c.say_yes();
+    assert!(c.question().is_none());
     c.wait(Duration::from_millis(400));
     assert!(c.did(|| Inventory.place_at(-2, (1, 1))));
     placed(&mut c, owned(-2, "tile_stackmagic2"), 81, (1, 1));
@@ -788,7 +815,7 @@ fn skip_only_advances_one_save_and_automatic_skip_keeps_processing() {
     c.click_tile((3, 4));
     c.wait(tick);
     c.open(RoomPresets::PANEL).click("Paste here");
-    c.say_yes();
+    assert!(c.question().is_none());
     for i in 0..4 {
         c.wait(tick);
         assert!(c.did(|| Inventory.place_at(-4 + i, (3 + i, 4))));
@@ -850,7 +877,7 @@ fn skipped_drop_does_not_bind_a_late_id_to_another_copy_or_a_wired_selection() {
     c.click_tile((3, 4));
     c.wait(tick);
     c.open(RoomPresets::PANEL).click("Paste here");
-    c.say_yes();
+    assert!(c.question().is_none());
     c.wait(Duration::from_secs(20));
     assert!(c.did(|| Inventory.place_at(-2, (3, 4))));
     c.open(RoomPresets::PANEL).toggle("Always skip errors");
@@ -884,7 +911,7 @@ fn rejected_variable_save() -> Client<RoomPresets> {
     assert!(c.click_tile((3, 4)).is_cancelled());
     c.wait(Duration::from_secs(1));
     c.open(RoomPresets::PANEL).click("Paste here");
-    c.say_yes();
+    assert!(c.question().is_none());
     c.wait(Duration::from_millis(400));
     placed(&mut c, owned(-2, var), 71330, (3, 4));
     c.wait(Duration::from_secs(1));
@@ -978,7 +1005,7 @@ fn confirmed_paste_keeps_its_progress_window_when_move_is_requested() {
     c.click_tile((3, 4));
     c.wait(Duration::from_secs(1));
     c.open(RoomPresets::PANEL).click("Paste here");
-    c.say_yes();
+    assert!(c.question().is_none());
     c.close(RoomPresets::PANEL);
     c.command(":move");
     assert!(!c.is_open(RoomPresets::MOVE_WINDOW));
