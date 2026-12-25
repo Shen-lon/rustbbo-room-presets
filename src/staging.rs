@@ -60,7 +60,7 @@ impl Staging {
         self.tiles
             .get(index)
             .copied()
-            .ok_or_else(|| "The empty area has no free space left for another trigger.".into())
+            .ok_or_else(|| "There's no space left for another trigger here.".into())
     }
 
     pub fn confirm(&mut self, id: i32, direction: Direction) -> Result<(), String> {
@@ -106,7 +106,7 @@ impl Staging {
         if !self.dirty && !force {
             return Ok(());
         }
-        let first = self.anchor().ok_or("Choose an empty area on the floor.")?;
+        let first = self.anchor().ok_or("Choose a spot for the triggers.")?;
         if self.cells.len() != self.tiles.len() || !self.height.is_finite() || self.height < 0.0 {
             return Err("Choose distinct empty squares at one floor height.".into());
         }
@@ -159,7 +159,7 @@ impl Staging {
                     || Room.height(t) != Some(self.height))
             {
                 return Err(
-                    "Choose an empty area on a single level with no furniture underneath.".into(),
+                    "Choose a level spot for the triggers with no furniture underneath.".into(),
                 );
             }
             if !large {

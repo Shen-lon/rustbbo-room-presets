@@ -1,4 +1,4 @@
-//! Shared local preview controls for imports and :heighttest.
+//! Local appearance controls for paste previews.
 use plugins::prelude::*;
 
 #[derive(Clone, Copy, PartialEq, Eq)]

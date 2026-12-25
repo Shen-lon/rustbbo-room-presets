@@ -33,7 +33,6 @@ pub(crate) struct Recipe {
     pub snapshot_tiles: Vec<Tile>,
     setup_tiles: BTreeSet<Tile>,
     names: Variables,
-    pub early_count: usize,
     pub first_count: usize,
     pub saves: usize,
     pub variable_count: usize,
@@ -44,7 +43,6 @@ pub(crate) struct Recipe {
 impl Recipe {
     pub fn new(p: &mut Preset, plan: Plan) -> Result<Self, String> {
         let mut r = Recipe {
-            early_count: plan.early.len(),
             first_count: plan.first_saves.len(),
             saves: plan.first_saves.len() + plan.last_saves.len(),
             variable_count: p.wired.variables.len(),
@@ -402,7 +400,7 @@ impl Run {
         if !self.stopping && !f.id.on_wall && self.live.values().any(|id| *id == f.id.number) {
             self.lost_item = true;
             self.paused = Some(format!(
-                "Imported item {} was removed. Its links may no longer be valid. Stop this import.",
+                "Item {} was removed. Stop pasting to protect WIRED links.",
                 f.id.number
             ));
         }
@@ -455,9 +453,9 @@ impl Run {
         let reason = self.paused.take().unwrap();
         let label = self.status(recipe, p);
         if reason.starts_with(&label) {
-            Chat.notice(format!("Import skipped • {reason}"));
+            Chat.notice(format!("Skipped. {reason}"));
         } else {
-            Chat.notice(format!("Import skipped • {label} • {reason}"));
+            Chat.notice(format!("Skipped. {label}. {reason}"));
         }
         self.skippable = false;
         self.skipped += 1;
@@ -526,7 +524,7 @@ impl Run {
             let f = &p.furni[*i];
             let id = self.live.get(&f.id).copied().unwrap_or_default();
             return format!(
-                "Moving {} • room ID {id} to ({}, {}), Z {:.2}",
+                "Moving {}, room ID {id} to ({}, {}), Z {:.2}",
                 f.class_name,
                 self.origin.x + f.location.x,
                 self.origin.y + f.location.y,
@@ -577,17 +575,14 @@ impl Run {
             let stage = self
                 .staging
                 .as_ref()
-                .ok_or("Choose an empty area before starting.")?;
+                .ok_or("Choose a spot for the triggers before starting.")?;
             let required = if self.helper.is_some() {
                 1
             } else {
                 recipe.trigger_count
             };
             if stage.tiles.len() != required {
-                return Err(
-                    "Choose an empty area with enough space for every trigger at one height."
-                        .into(),
-                );
+                return Err("Choose a level spot with enough space for all the triggers.".into());
             }
         }
         if self.check_triggers && !self.stopping && !matches!(op, Op::Release(_)) {
@@ -695,7 +690,7 @@ impl Run {
                         self.origin,
                         self.base,
                     )
-                    .map_err(|e| format!("{class} • room ID {id}. {e}"))?;
+                    .map_err(|e| format!("{class}, room ID {id}. {e}"))?;
                     let mut pose = Pose::new(
                         bindings,
                         &self.live,
@@ -710,7 +705,7 @@ impl Run {
                         message,
                         bytes,
                         ack: Ack::Staging,
-                        label: format!("Setting up {class} • room ID {id}"),
+                        label: format!("Setting up {class}, room ID {id}"),
                     }))
                 }
                 Op::Refresh => {
@@ -727,13 +722,13 @@ impl Run {
                 let f = &p.furni[i];
                 let Some(id) = t.step(now).map_err(|why| {
                     self.skippable = !f.is_trigger() || !t.sent();
-                    format!("{} • {why}", t.status())
+                    format!("{}. {why}", t.status())
                 })?
                 else {
                     return Ok(false);
                 };
                 if self.live.values().any(|&old| old == id) {
-                    return Err("A room ID was assigned twice. Stop the import.".into());
+                    return Err("A room ID was assigned twice. Stop pasting.".into());
                 }
                 let find = |v: &&Value| v["furniId"].as_i64() == Some(i64::from(f.id));
                 self.skippable = true;
@@ -754,7 +749,7 @@ impl Run {
             }
             (Task::Release(pose), Op::Release(i)) => {
                 let id = self.live[&p.furni[i].id];
-                if !pose.step(now).map_err(|e| format!("Trigger {id} • {e}"))? {
+                if !pose.step(now).map_err(|e| format!("Trigger {id}. {e}"))? {
                     return Ok(false);
                 }
                 self.staging
@@ -767,7 +762,7 @@ impl Run {
                     Ok(false) => return Ok(false),
                     Ok(true) => self.saved += 1,
                     Err(why) => {
-                        let message = format!("{} • {why}", w.label);
+                        let message = format!("{}. {why}", w.label);
                         if matches!(w.ack, Ack::Finished) {
                             self.task = Task::Idle;
                             self.skippable = true;
@@ -798,7 +793,7 @@ impl Run {
                 recipe.resolve(p, &c.map, &mut self.variables, &self.skipped_variables)?;
                 self.skippable = false;
             }
-            _ => return Err("Import step changed unexpectedly.".into()),
+            _ => return Err("The paste step changed unexpectedly.".into()),
         }
         self.cursor += 1;
         self.task = Task::Idle;

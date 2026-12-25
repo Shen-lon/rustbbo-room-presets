@@ -392,7 +392,7 @@ impl Layout {
             self.origin,
             self.base,
         )
-        .map_err(|why| format!("{b} • {why}"))?;
+        .map_err(|why| format!("{b}. {why}"))?;
         let mut missing = 0;
         let mut mapped = |ids: Vec<i32>| {
             let mut inside = Vec::new();
@@ -472,7 +472,7 @@ impl Layout {
 
     pub fn encode(&self) -> Result<Vec<u8>, String> {
         if self.completed != self.boxes.len() {
-            return Err("WIRED export is incomplete.".into());
+            return Err("Some WIRED settings still need to be copied.".into());
         }
         serde_json::to_vec(&self.preset).map_err(|e| e.to_string())
     }

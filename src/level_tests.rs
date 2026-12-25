@@ -24,14 +24,14 @@ fn park_pair(second_z: f32) -> (Client<RoomPresets>, [Furni; 2]) {
     let hid = helper.id;
     c.when(|| Furniture.with_id(hid), Some(helper.clone()));
     c.open(RoomPresets::PANEL)
-        .click("Settings")
-        .pick("Stacking", "Choose in room")
-        .click("Done");
+        .tab("Settings")
+        .pick("Stacking", "Use a stack tile in the room")
+        .tab("Copy");
     choose_empty_area(&mut c);
     c.when(|| Room.floor_height(PARK), Some(LEVEL));
     c.when(|| Room.height(PARK), Some(LEVEL));
     assert!(c.click_tile(PARK).is_cancelled());
-    c.open(RoomPresets::PANEL).click("Select Magic Tile");
+    c.open(RoomPresets::PANEL).click("Select stack tile");
     assert!(
         c.happens(Click::new(
             Target::Furni(helper.clone()),
@@ -40,7 +40,7 @@ fn park_pair(second_z: f32) -> (Client<RoomPresets>, [Furni; 2]) {
         ))
         .is_cancelled()
     );
-    c.open(RoomPresets::PANEL).click("Start import");
+    c.open(RoomPresets::PANEL).click("Paste here");
     c.say_yes();
     c.wait(TICK);
     let make = |id: i32, code: &str, height| Furni {
@@ -125,7 +125,7 @@ fn shared_trigger_stack_uses_one_fixed_level_until_the_last_save() {
         c.wait(TICK);
     }
     let story = c.open(RoomPresets::PANEL).story();
-    assert!(story.contains("Import finished"), "{story}");
+    assert!(story.contains("Paste complete"), "{story}");
     assert_eq!(moves(&c), 4);
 }
 

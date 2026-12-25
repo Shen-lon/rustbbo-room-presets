@@ -1,4 +1,4 @@
-//! A single click reserves a level area for triggers and a spare Magic Tile.
+//! A single click reserves a level area for triggers and a spare stack tile.
 use crate::{area::Area, placement, staging::Staging, supply::Options};
 use plugins::prelude::*;
 use std::collections::{BTreeSet, VecDeque};
@@ -20,7 +20,7 @@ impl Space {
         let level = Room
             .floor_height(start)
             .filter(|z| z.is_finite() && *z >= 0.0)
-            .ok_or("Choose an empty area on the floor.")?;
+            .ok_or("Choose a clear, level tile.")?;
         let mut occupied = BTreeSet::new();
         for item in Furniture.all() {
             let Some(t) = item.tile.filter(|_| !item.id.on_wall) else {
@@ -46,7 +46,7 @@ impl Space {
         };
         if !free(start) {
             return Err(
-                "Choose an empty area outside the layout, snapshots and existing furniture.".into(),
+                "Choose a clear spot outside the layout and its snapshot positions.".into(),
             );
         }
         let mut staging = None;
@@ -80,13 +80,13 @@ impl Space {
             }
             if cells.len() != count {
                 return Err(format!(
-                    "Choose an empty area with {count} connected level squares or use a Magic Tile to stack the triggers together."
+                    "Click {count} connected, level squares or use a stack tile for the triggers."
                 ));
             }
             staging = Some(Staging::new(cells, level));
         }
         let spare = if let Some(code) = options.spare() {
-            let (w, h) = placement::stack_size(code).ok_or("Unknown Magic Tile size.")?;
+            let (w, h) = placement::stack_size(code).ok_or("Unknown stack tile size.")?;
             let fits =
                 |t: Tile| (t.x..t.x + w).all(|x| (t.y..t.y + h).all(|y| free(Tile { x, y })));
             // Keep the entire footprint off the trigger stack while the helper is idle.
@@ -105,7 +105,7 @@ impl Space {
             }
             Some(anchors.into_iter().find(|&at| fits(at)).ok_or_else(|| {
                 format!(
-                    "Choose an empty area with room for a {} Magic Tile{}.",
+                    "Select where to drop the {} stack tile{}.",
                     options.stack_label(),
                     if triggers > 0 {
                         " next to the triggers"

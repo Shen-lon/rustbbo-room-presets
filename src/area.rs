@@ -16,7 +16,7 @@ impl Area {
     }
 
     pub fn parse(words: &str) -> Result<Self, String> {
-        let usage = "Use :exportarea x1 y1 x2 y2, for example :exportarea 4 3 8 6.";
+        let usage = "Use :copyarea 4 3 8 6 with the two corners of your area.";
         let mut words = words.split_whitespace();
         let mut number = || {
             words
@@ -161,22 +161,18 @@ impl Picker {
                     .background(Color::rgb(14, 79, 103))
                     .moved(0, -12);
                 format!(
-                    "Click the opposite corner  •  {} × {}",
+                    "Click the opposite corner. {} x {}",
                     area.width(),
                     area.height()
                 )
             }
             Pick::Ready(area) => {
                 area.draw(over);
-                format!(
-                    "{} × {} selected  •  Export in :presets",
-                    area.width(),
-                    area.height()
-                )
+                format!("{} x {} selected. Click Save.", area.width(), area.height())
             }
         };
         over.corner(Corner::TopLeft)
-            .text(format!("{hint}  •  Esc to clear"))
+            .text(format!("{hint}  Esc clears the selection."))
             .background(Color::rgb(18, 53, 70));
     }
 }

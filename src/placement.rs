@@ -75,7 +75,7 @@ pub(crate) fn occupies(f: &Furni, tile: Tile) -> bool {
 }
 
 /// Room.height masks the stack's blocked bit. Even a matching height,
-/// including zero, can be on top of furniture that needs a Magic Tile.
+/// including zero, can be on top of furniture that needs a stack tile.
 pub(crate) fn needs_helper(tile: Tile, z: f32, top: f32, size: (i32, i32)) -> bool {
     !at_height(top, z)
         || Room
@@ -197,7 +197,7 @@ impl Helper {
         let owner = player()?;
         let room = Room.info().ok_or("Leave the tile in the room.")?;
         if !is_helper(f) || !(f.owner_id == owner || (club_id(f.id.number) && room.is_mine())) {
-            return Err("Select one of your Magic Tiles or a club tile in your own room.".into());
+            return Err("Select one of your stack tiles or a club tile in your own room.".into());
         }
         if !(0.0..=MAX_STACK).contains(&f.height) {
             return Err("The selected tile's height cannot be restored.".into());
@@ -206,8 +206,8 @@ impl Helper {
             room: room.id,
             owner,
             id: f.id,
-            home: f.tile.ok_or("Place the Magic Tile on the floor.")?,
-            size: stack_size(&f.class.code).ok_or("Unknown Magic Tile size.")?,
+            home: f.tile.ok_or("Place the stack tile on the floor.")?,
+            size: stack_size(&f.class.code).ok_or("Unknown stack tile size.")?,
             cover: None,
             excluded: None,
             height: f.height,
@@ -231,7 +231,7 @@ impl Helper {
             .is_none_or(|r| r.id != self.room || !r.can_build())
             || player()? != self.owner
         {
-            return Err("The Magic Tile's room or building rights changed.".into());
+            return Err("The stack tile's room or building rights changed.".into());
         }
         Furniture
             .with_id(self.id)
@@ -241,7 +241,7 @@ impl Helper {
                     && stack_size(&f.class.code) == Some(self.size)
                     && (f.owner_id == self.owner || club_id(f.id.number))
             })
-            .ok_or_else(|| format!("Cannot find your Magic Tile (room ID {}).", self.id.number))
+            .ok_or_else(|| format!("Cannot find your stack tile (room ID {}).", self.id.number))
     }
 
     fn position(
@@ -257,7 +257,7 @@ impl Helper {
                 || !at_height(f.height, self.height)
                 || self.direction != f.direction)
         {
-            return Err("The Magic Tile moved after selection. Select it again.".into());
+            return Err("The stack tile moved after selection. Select it again.".into());
         }
         // A cancelled snapshot can ask for restoration while the previous
         // movement is still in flight. Its starting location is not an ACK.
@@ -300,17 +300,17 @@ impl Helper {
             if !arrived {
                 return Err(match request {
                     Adjustment::Move { to, .. } => format!(
-                        "Magic Tile {} did not move to ({}, {}).",
+                        "stack tile {} did not move to ({}, {}).",
                         self.id.number, to.x, to.y
                     ),
                     Adjustment::Lift(z) => {
-                        format!("Magic Tile {} did not reach height {z:.2}.", self.id.number)
+                        format!("stack tile {} did not reach height {z:.2}.", self.id.number)
                     }
                 });
             }
         }
         if f.tile != Some(tile) || f.direction != direction {
-            let from = f.tile.ok_or("The Magic Tile has left the floor.")?;
+            let from = f.tile.ok_or("The stack tile has left the floor.")?;
             Furniture.move_to(self.id, tile, direction);
             self.away = true;
             self.pending = Some((
@@ -349,14 +349,11 @@ impl Helper {
         if (self.home.x..self.home.x + w).contains(&tile.x)
             && (self.home.y..self.home.y + l).contains(&tile.y)
         {
-            return Err(
-                "The Magic Tile's parking spot overlaps the preset. Park it outside and reselect."
-                    .into(),
-            );
+            return Err("The stack tile overlaps the layout. Choose a spot outside it.".into());
         }
         if !(0.0..=MAX_STACK).contains(&height) {
             return Err(format!(
-                "Height {height:.2} is outside the Magic Tile range."
+                "Height {height:.2} is outside the stack tile range."
             ));
         }
         let spot = if let Some(c) = self.cover.filter(|c| c.target == tile) {
@@ -384,7 +381,7 @@ impl Helper {
                     ""
                 };
                 format!(
-                    "No level {} × {} Magic Tile footprint covers ({}, {}){reason}.",
+                    "No level {} × {} stack tile footprint covers ({}, {}){reason}.",
                     self.size.0, self.size.1, tile.x, tile.y
                 )
             })?;
@@ -671,13 +668,13 @@ impl Placement {
                     self.helper.is_some() && needs_helper(self.tile, self.z, top, self.size);
                 if self.helper.is_none() && !at_height(top, self.z) {
                     return Err(format!(
-                        "{} needs height {:.2}, but the stack is {top:.2}. Adjust it before retrying or select a Magic Tile.",
+                        "{} needs height {:.2}, but the stack is {top:.2}. Adjust it before retrying or select a stack tile.",
                         self.class, self.z
                     ));
                 }
             }
             if self.using_helper {
-                let h = self.helper.as_mut().ok_or("A Magic Tile is required.")?;
+                let h = self.helper.as_mut().ok_or("A stack tile is required.")?;
                 if !h.prepare_for(now, self.tile, self.z, self.size)? {
                     return Ok(None);
                 }

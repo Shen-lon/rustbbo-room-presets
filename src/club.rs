@@ -1,10 +1,11 @@
 //! Discover single-item Builders Club loans from the current hotel.
 //! The SDK's Shop.ask_pages/ask_offers always query NORMAL. The separate
 //! warehouse uses the same CatalogIndex/CatalogPage events with BUILDERS_CLUB.
-//! Cached BC offer IDs only help locate pages. This module never purchases
+//! Public offer hints only locate pages. This module never purchases
 //! anything and does not suppress any native catalog or membership dialogs.
 use plugins::prelude::{Duration, Incoming, Outgoing, PacketIn};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+mod cache;
 
 const WAREHOUSE: &str = "BUILDERS_CLUB";
 const WAIT: Duration = Duration::from_secs(6);
@@ -46,7 +47,7 @@ impl Lookup {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Offer {
     pub page_id: i32,
     pub offer_id: i32,
@@ -59,6 +60,7 @@ enum Scan {
     #[default]
     Idle,
     Start,
+    Cached(Duration),
     Index(Duration),
     Next,
     Page(i32, Duration),
@@ -68,6 +70,7 @@ enum Scan {
 #[derive(Default)]
 pub(crate) struct Club {
     scan: Scan,
+    cache: cache::Cache,
     lookup: Lookup,
     wanted: BTreeSet<String>,
     offers: BTreeMap<String, Offer>,
@@ -79,14 +82,22 @@ pub(crate) struct Club {
 }
 
 impl Club {
-    pub fn begin(&mut self, wanted: BTreeSet<String>) {
+    pub fn begin(&mut self, mut wanted: BTreeSet<String>) {
         self.cancel();
         if !wanted.is_empty() {
-            self.lookup = Lookup::for_classes(&wanted);
+            self.cache.take_matches(&mut wanted, &mut self.offers);
+            if !wanted.is_empty() {
+                self.lookup = Lookup::for_classes(&wanted);
+            }
             self.count = None;
             self.wanted = wanted;
             self.scan = Scan::Start;
         }
+    }
+
+    pub fn invalidate(&mut self) {
+        self.cancel();
+        self.cache.clear();
     }
 
     pub fn cancel(&mut self) {
@@ -115,16 +126,20 @@ impl Club {
 
     pub fn status(&self) -> String {
         match &self.scan {
-            Scan::Start | Scan::Index(_) => "Reading the Builders Club catalog…".into(),
+            Scan::Start | Scan::Cached(_) if self.wanted.is_empty() => {
+                "Checking your BC allowance...".into()
+            }
+            Scan::Start | Scan::Index(_) => "Checking Builders' Club...".into(),
             Scan::Failed(error) => error.clone(),
+            Scan::Idle if self.total == 0 => "Using saved BC offers.".into(),
             _ => format!(
-                "BC • {} / {} pages • {} / {} classes found{}",
+                "BC page {} of {}. Found {} of {} items{}.",
                 self.total - self.pages.len(),
                 self.total,
                 self.offers.len(),
                 self.offers.len() + self.wanted.len(),
                 if self.skipped > 0 {
-                    format!(" • {} unreadable", self.skipped)
+                    format!(", {} pages skipped", self.skipped)
                 } else {
                     String::new()
                 }
@@ -137,9 +152,17 @@ impl Club {
         match &self.scan {
             Scan::Idle => return Ok(true),
             Scan::Start => {
-                self.scan = Scan::Index(now + WAIT);
                 Outgoing::BuildersClubQueryFurniCount.send(());
-                Outgoing::GetCatalogIndex.send(WAREHOUSE);
+                if self.wanted.is_empty() {
+                    self.scan = Scan::Cached(now + Duration::from_secs(2));
+                } else {
+                    self.scan = Scan::Index(now + WAIT);
+                    Outgoing::GetCatalogIndex.send(WAREHOUSE);
+                }
+            }
+            Scan::Cached(deadline) if self.count.is_some() || now >= *deadline => {
+                self.scan = Scan::Idle;
+                return Ok(true);
             }
             Scan::Index(deadline) if now >= *deadline => {
                 return Err(
@@ -151,6 +174,11 @@ impl Club {
                     if self.total == 0 {
                         return Err("Builders' Club returned no warehouse pages.".into());
                     }
+                    self.cache.remember(
+                        &self.offers,
+                        &self.wanted,
+                        self.pages.is_empty() && self.skipped == 0,
+                    );
                     self.scan = Scan::Idle;
                     return Ok(true);
                 }
@@ -480,6 +508,70 @@ mod tests {
     }
 
     #[test]
+    fn cached_offers_survive_cancel_and_restart_but_capacity_is_live_and_hotels_are_separate() {
+        use plugins::prelude::{Clock, Hotel, HotelName};
+        let mut c = Client::with(crate::RoomPresets::default());
+        let mut club = Club::default();
+        let chair = || BTreeSet::from(["chair*4".to_owned()]);
+        let now = Clock.seconds();
+        club.begin(chair());
+        club.step(Duration::ZERO).unwrap();
+        club.receive(&index(WAREHOUSE));
+        club.step(Duration::ZERO).unwrap();
+        club.receive(&page(8, WAREHOUSE));
+        assert!(club.step(Duration::ZERO).unwrap());
+        club.cancel();
+        for restart in [false, true] {
+            if restart {
+                club = Club::default();
+            }
+            c.forget();
+            club.begin(chair());
+            assert_eq!(club.offer("chair*4").unwrap().offer_id, 11);
+            assert!(!club.step(Duration::ZERO).unwrap());
+            assert!(c.did(|| Outgoing::BuildersClubQueryFurniCount.send(())));
+            assert!(!c.did(|| Outgoing::GetCatalogIndex.send(WAREHOUSE)));
+            club.receive(&event(Incoming::BuildersClubFurniCount, 8));
+            assert!(club.step(Duration::from_secs(1)).unwrap());
+            assert!(!c.done().iter().any(|line| line.contains("GetCatalogPage")));
+        }
+        c.when(|| Hotel.name(), Some(HotelName::Fr));
+        club.begin(chair());
+        assert!(club.offer("chair*4").is_none());
+        c.when(|| Hotel.name(), Some(HotelName::Com));
+        club.begin(chair());
+        assert!(club.offer("chair*4").is_some());
+        c.when(|| Clock.seconds(), now + 6 * 3600);
+        club.begin(chair());
+        assert!(club.offer("chair*4").is_none());
+        c.when(|| Clock.seconds(), now);
+        club.invalidate();
+        let mut next = Club::default();
+        next.begin(chair());
+        assert!(next.offer("chair*4").is_none());
+    }
+
+    #[test]
+    fn complete_misses_are_short_lived_and_partial_scans_never_hide_misses() {
+        use plugins::prelude::Clock;
+        let mut c = Client::with(crate::RoomPresets::default());
+        let mut club = Club::default();
+        let codes = || BTreeSet::from(["unknown".into()]);
+        let current = Clock.seconds();
+        club.begin(codes());
+        club.cache.remember(&club.offers, &club.wanted, false);
+        club.begin(codes());
+        assert_eq!(club.wanted, codes());
+        club.cache.remember(&club.offers, &club.wanted, true);
+        club.begin(codes());
+        assert!(club.wanted.is_empty());
+        assert!(club.offers.is_empty());
+        c.when(|| Clock.seconds(), current + 601);
+        club.begin(codes());
+        assert_eq!(club.wanted, codes());
+    }
+
+    #[test]
     fn numeric_product_wins_over_labels_and_shared_offer_numbers() {
         let wanted = BTreeSet::from([
             "xmas_c16_fireplace".into(),
@@ -699,7 +791,8 @@ mod tests {
         rows.push(inventory[1].clone());
         stock.add(rows);
         let cart = stock.allocate(&preset, options, &club).unwrap();
-        assert_eq!(cart.missing, ["1 × tile_stackmagic"]);
+        assert_eq!(cart.missing, ["1 × 1 stack tile"]);
+        assert!(cart.spare_missing);
         assert_eq!(cart.capacity_shortage, 1);
         assert!(cart.items.is_empty() && cart.spare.is_none());
         let options = Options::from_settings("Prefer Builders' Club", "Choose in room", "1 × 1");

@@ -26,7 +26,7 @@ fn existing_trigger_on_effect_destination_blocks_confirmation_without_moving_it(
     c.when(|| Room.height(ORIGIN), Some(0.0));
     assert!(c.click_tile(ORIGIN).is_cancelled());
     c.wait(TICK);
-    c.open(RoomPresets::PANEL).click("Start import");
+    c.open(RoomPresets::PANEL).click("Paste here");
     c.when(
         || Furniture.all(),
         vec![Furni {
@@ -60,7 +60,7 @@ fn unsafe_snapshot_of_a_trigger_is_rejected_before_placing_anything() {
         panel.contains("WIRED #9") && panel.contains("trigger #42"),
         "{panel}"
     );
-    assert!(!panel.contains("Start import"));
+    assert!(!panel.contains("Paste here"));
     assert!(!c.done().iter().any(|s| s.contains("place_at")));
 }
 
@@ -75,7 +75,7 @@ fn timeout_and_late_success_leave_every_trigger_parked() {
     );
     success(&mut c);
     assert_eq!(moves(&c), 0);
-    c.open(RoomPresets::PANEL).click("Stop import");
+    c.open(RoomPresets::PANEL).click("Stop pasting");
     assert!(
         c.open(RoomPresets::PANEL)
             .story()
@@ -106,19 +106,19 @@ fn needs_helper_before_importing_above_a_parked_trigger() {
     assert!(c.click_tile(PARK).is_cancelled());
     let panel = c.open(RoomPresets::PANEL).story();
     assert!(
-        panel.contains("Magic Tile") && !panel.contains("Start import"),
+        panel.contains("stack tile") && !panel.contains("Paste here"),
         "{panel}"
     );
     c.open(RoomPresets::PANEL)
-        .click("Stacking settings")
-        .pick("Stacking", "Choose in room")
+        .click("Paste settings")
+        .pick("Stacking", "Use a stack tile in the room")
         .click("Done");
     c.wait(Duration::from_secs(3));
     assert!(c.click_tile(ORIGIN).is_cancelled());
     c.wait(TICK);
     let panel = c.open(RoomPresets::PANEL).story();
     assert!(
-        panel.contains("Select Magic Tile") && !panel.contains("Start import"),
+        panel.contains("Select stack tile") && !panel.contains("Paste here"),
         "{panel}"
     );
     assert!(!c.done().iter().any(|s| s.contains("place_at")));
@@ -138,12 +138,12 @@ fn insert_trigger_under_effect_only_after_saves_and_helper_confirmation() {
     let hid = helper.id;
     c.when(|| Furniture.with_id(hid), Some(helper.clone()));
     c.open(RoomPresets::PANEL)
-        .click("Settings")
-        .pick("Stacking", "Choose in room")
-        .click("Done");
+        .tab("Settings")
+        .pick("Stacking", "Use a stack tile in the room")
+        .tab("Copy");
     choose_empty_area(&mut c);
     assert!(c.click_tile(PARK).is_cancelled());
-    c.open(RoomPresets::PANEL).click("Select Magic Tile");
+    c.open(RoomPresets::PANEL).click("Select stack tile");
     assert!(
         c.happens(Click::new(
             Target::Furni(helper.clone()),
@@ -152,7 +152,7 @@ fn insert_trigger_under_effect_only_after_saves_and_helper_confirmation() {
         ))
         .is_cancelled()
     );
-    c.open(RoomPresets::PANEL).click("Start import");
+    c.open(RoomPresets::PANEL).click("Paste here");
     c.say_yes();
     c.wait(TICK);
     assert!(c.did(|| Inventory.place_at(-2, PARK)));
@@ -229,7 +229,7 @@ fn insert_trigger_under_effect_only_after_saves_and_helper_confirmation() {
     c.when(|| Furniture.with_id(hid), Some(helper));
     c.wait(TICK);
     let panel = c.open(RoomPresets::PANEL).story();
-    assert!(panel.contains("Import finished"), "{panel}");
+    assert!(panel.contains("Paste complete"), "{panel}");
     assert_eq!(
         c.done().iter().filter(|s| s.contains("place_at")).count(),
         2
@@ -255,9 +255,9 @@ fn choose_empty_area(c: &mut Client<RoomPresets>) {
     assert!(c.click_tile(ORIGIN).is_cancelled());
     c.wait(TICK);
     let panel = c.open(RoomPresets::PANEL).story();
-    assert!(panel.contains("Choose an empty area"), "{panel}");
-    assert!(!panel.contains("Start import"), "{panel}");
-    c.open(RoomPresets::PANEL).click("Choose an empty area");
+    assert!(panel.contains("Choose trigger area"), "{panel}");
+    assert!(!panel.contains("Paste here"), "{panel}");
+    c.open(RoomPresets::PANEL).click("Choose trigger area");
 }
 
 fn moves(c: &Client<RoomPresets>) -> usize {
@@ -304,7 +304,7 @@ fn awaiting_last_save() -> (Client<RoomPresets>, Vec<Furni>) {
     );
     choose_empty_area(&mut c);
     assert!(c.click_tile(PARK).is_cancelled());
-    c.open(RoomPresets::PANEL).click("Start import");
+    c.open(RoomPresets::PANEL).click("Paste here");
     assert!(c.question().is_some());
     assert!(!c.done().iter().any(|s| s.contains("place_at")));
     c.say_yes();
@@ -351,7 +351,7 @@ fn parked_triggers_keep_their_ids_and_wait_for_the_last_save_and_each_move() {
         assert!(
             !c.open(RoomPresets::PANEL)
                 .story()
-                .contains("Import finished")
+                .contains("Paste complete")
         );
         let destination = |f: &Furni| if f.id.number == 8301 { ORIGIN } else { SECOND };
         let next = parked
@@ -371,7 +371,7 @@ fn parked_triggers_keep_their_ids_and_wait_for_the_last_save_and_each_move() {
         c.wait(TICK);
     }
     let panel = c.open(RoomPresets::PANEL).story();
-    assert!(panel.contains("Import finished"), "{panel}");
+    assert!(panel.contains("Paste complete"), "{panel}");
     assert_eq!(moves(&c), 2);
     assert_eq!(
         c.done().iter().filter(|s| s.contains("place_at")).count(),
@@ -392,7 +392,7 @@ fn rejected_or_cancelled_save_never_releases_the_parked_stack() {
             let panel = c.open(RoomPresets::PANEL).story();
             assert!(panel.contains("invalid_furni_source_count"), "{panel}");
         }
-        c.open(RoomPresets::PANEL).click("Stop import");
+        c.open(RoomPresets::PANEL).click("Stop pasting");
         // A late save acknowledgement cannot release a stopped import.
         success(&mut c);
         assert_eq!(moves(&c), 0);
@@ -400,7 +400,7 @@ fn rejected_or_cancelled_save_never_releases_the_parked_stack() {
         assert!(
             !c.open(RoomPresets::PANEL)
                 .story()
-                .contains("Import finished")
+                .contains("Paste complete")
         );
     }
 }
@@ -522,11 +522,56 @@ fn unconfigured_trigger_needs_an_empty_tile_outside_the_layout_and_snapshot() {
     for bad in [SECOND, (2, 4), (2, 5), occupied, (6, 2)] {
         assert!(c.click_tile(bad).is_cancelled());
         let panel = c.open(RoomPresets::PANEL).story();
-        assert!(!panel.contains("Start import"), "{bad:?} accepted. {panel}");
+        assert!(!panel.contains("Paste here"), "{bad:?} accepted. {panel}");
     }
     assert!(c.click_tile(PARK).is_cancelled());
     let panel = c.open(RoomPresets::PANEL).story();
-    assert!(panel.contains("Start import"), "{panel}");
+    assert!(panel.contains("Paste here"), "{panel}");
+    assert!(!c.done().iter().any(|s| s.contains("place_at")));
+}
+
+#[test]
+fn tight_trigger_spot_keeps_the_triggers_and_asks_for_a_separate_spare_spot() {
+    let mut c = room(
+        json!({"furni":[{"id":1,"className":TIMER,"location":{"x":0,"y":0}}]}),
+        &[TIMER, "tile_stackmagic"],
+    );
+    c.open(RoomPresets::PANEL)
+        .tab("Settings")
+        .pick("Stacking", "Drop a spare")
+        .tab("Copy");
+    choose_empty_area(&mut c);
+    for tile in [(0, 1), (2, 1), (1, 0), (1, 2)] {
+        c.when(|| Room.height(tile), Some(1.0));
+    }
+    assert!(c.click_tile(PARK).is_cancelled());
+    let story = c.open(RoomPresets::PANEL).story();
+    assert!(
+        story.contains("Select where to drop the stack tile"),
+        "{story}"
+    );
+    assert!(
+        story.contains("Triggers at (1, 1)") && !story.contains("Paste here"),
+        "{story}"
+    );
+    assert!(c.click_tile(PARK).is_cancelled());
+    assert!(
+        c.open(RoomPresets::PANEL)
+            .story()
+            .contains("That spot is blocked")
+    );
+    let separate = (7, 7);
+    c.when(|| Room.floor_height(separate), Some(0.0));
+    c.when(|| Room.height(separate), Some(0.0));
+    c.when(|| Furniture.near(separate, 0), Vec::new());
+    assert!(c.click_tile(separate).is_cancelled());
+    let story = c.open(RoomPresets::PANEL).story();
+    assert!(
+        story.contains("Triggers at (1, 1)")
+            && story.contains("Stack tile at (7, 7)")
+            && story.contains("Paste here"),
+        "{story}"
+    );
     assert!(!c.done().iter().any(|s| s.contains("place_at")));
 }
 
@@ -537,20 +582,20 @@ fn spare_and_triggers_share_one_selection_and_recheck_footprints() {
         &[TIMER, "tile_stackmagic2"],
     );
     c.open(RoomPresets::PANEL)
-        .click("Settings")
+        .tab("Settings")
         .pick("Stacking", "Drop a spare")
         .pick("Stack tile size", "2 × 2")
-        .click("Done");
+        .tab("Copy");
     choose_empty_area(&mut c);
     assert!(c.click_tile((2, 2)).is_cancelled());
     let panel = c.open(RoomPresets::PANEL).story();
     assert!(
-        panel.contains("Spare at (3, 2)") && panel.contains("Start import"),
+        panel.contains("Stack tile at (3, 2)") && panel.contains("Paste here"),
         "{panel}"
     );
-    assert!(!panel.contains("Select Magic Tile"));
+    assert!(!panel.contains("Select stack tile"));
     assert!(!c.done().iter().any(|s| s.contains("place_at")));
-    c.open(RoomPresets::PANEL).click("Start import");
+    c.open(RoomPresets::PANEL).click("Paste here");
     // A flat rug now overhangs the automatically selected helper footprint.
     let mut rug = owned(-8, "rug").class;
     rug.width = 2;
@@ -568,13 +613,13 @@ fn spare_and_triggers_share_one_selection_and_recheck_footprints() {
     assert!(!c.done().iter().any(|s| s.contains("place_at")));
     let panel = c.open(RoomPresets::PANEL).story();
     assert!(
-        panel.contains("area changed") || panel.contains("room for"),
+        panel.contains("Select where to drop the stack tile"),
         "{panel}"
     );
     c.when(|| Furniture.all(), vec![]);
-    c.open(RoomPresets::PANEL).click("Choose an empty area");
-    c.click_tile((2, 2));
-    c.open(RoomPresets::PANEL).click("Start import");
+    // The trigger square stays selected while the user chooses the spare.
+    assert!(c.click_tile((3, 2)).is_cancelled());
+    c.open(RoomPresets::PANEL).click("Paste here");
     c.say_yes();
     c.wait(TICK);
     assert!(c.did(|| Inventory.place_at(-2, (3, 2))));

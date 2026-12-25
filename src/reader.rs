@@ -77,7 +77,7 @@ impl Reader {
             Ok(())
         } else {
             Err(format!(
-                "Invalid G-Presets JSON near byte {}. Expected '{}'.",
+                "Invalid JSON near byte {}. Expected '{}'.",
                 self.at, c as char
             ))
         }
@@ -88,11 +88,11 @@ impl Reader {
             serde_json::Deserializer::from_slice(&self.bytes[self.at..]).into_iter::<T>();
         let v = decoder
             .next()
-            .ok_or("Preset ends inside a record.")?
+            .ok_or("This file ends partway through an item.")?
             .map_err(|e| {
                 format!(
                     "Invalid {} near byte {}. {e}",
-                    self.field.as_deref().unwrap_or("preset"),
+                    self.field.as_deref().unwrap_or("file"),
                     self.at
                 )
             })?;
@@ -150,7 +150,7 @@ impl Reader {
             Some("addons") => read_row!(self.preset.wired.addons),
             Some("selectors") => read_row!(self.preset.wired.selectors),
             Some("variables") => read_row!(self.preset.wired.variables),
-            _ => return Err("Unknown preset section.".into()),
+            _ => return Err("Unknown file section.".into()),
         }
         Ok(())
     }
@@ -182,10 +182,10 @@ impl Reader {
                     .iter()
                     .all(|c| matches!(c, b'\r' | b'\n' | b'\t' | b' '))
                 {
-                    return Err("Unexpected data after the preset.".into());
+                    return Err("Unexpected data at the end of the file.".into());
                 }
                 if self.preset.furni.is_empty() {
-                    return Err("No floor furniture in this preset.".into());
+                    return Err("No floor furniture in this save.".into());
                 }
                 return Ok(true);
             } else {

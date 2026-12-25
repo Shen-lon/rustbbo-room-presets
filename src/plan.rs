@@ -1,5 +1,5 @@
 //! Validate the entire preset before the first placement. Array indexes stay
-//! local to this plan. Only the importer can translate a preset ID to a room ID.
+//! local to this plan. Only the importer can translate a saved ID to a room ID.
 use crate::preset::{Kind, Place, Preset};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -25,14 +25,14 @@ fn priority(code: &str) -> bool {
 fn validate_place(f: &Place) -> Result<(), String> {
     let p = &f.location;
     if f.id <= 0 {
-        return Err(format!("Invalid preset furniture ID {}.", f.id));
+        return Err(format!("Invalid furniture ID in this file {}.", f.id));
     }
     if f.class_name.is_empty()
         || f.class_name
             .chars()
             .any(|c| c.is_control() || c.is_whitespace())
     {
-        return Err(format!("Invalid furniture class on preset ID {}.", f.id));
+        return Err(format!("Invalid furniture class on saved ID {}.", f.id));
     }
     if !(0..1024).contains(&p.x)
         || !(0..1024).contains(&p.y)
@@ -40,16 +40,16 @@ fn validate_place(f: &Place) -> Result<(), String> {
         || p.z < 0.0
         || p.z * 100.0 >= i32::MAX as f32
     {
-        return Err(format!("Invalid location on preset ID {}.", f.id));
+        return Err(format!("Invalid location on saved ID {}.", f.id));
     }
     if f.rotation > 7 {
-        return Err(format!("Invalid rotation on preset ID {}.", f.id));
+        return Err(format!("Invalid rotation on saved ID {}.", f.id));
     }
     if f.state
         .as_deref()
         .is_some_and(|s| s.parse::<i32>().is_err())
     {
-        return Err(format!("Invalid numeric state on preset ID {}.", f.id));
+        return Err(format!("Invalid numeric state on saved ID {}.", f.id));
     }
     Ok(())
 }
@@ -119,16 +119,13 @@ fn validate_extras(
     for row in &p.ads {
         let item = &p.furni[lookup(row, "furniId")?];
         if item.class_name != "ads_background" {
-            return Err(format!(
-                "Unexpected ad background on preset ID {}.",
-                item.id
-            ));
+            return Err(format!("Unexpected ad background on saved ID {}.", item.id));
         }
     }
     for row in &p.recolorables {
         let item = &p.furni[lookup(row, "furniId")?];
         if !item.class_name.contains("recolorable") {
-            return Err(format!("Unexpected color data on preset ID {}.", item.id));
+            return Err(format!("Unexpected color data on saved ID {}.", item.id));
         }
     }
     Ok(())
@@ -137,14 +134,14 @@ fn validate_extras(
 pub(crate) fn build(preset: &Preset) -> Result<Plan, String> {
     let items = &preset.furni;
     if items.is_empty() {
-        return Err("The preset contains no floor furniture.".into());
+        return Err("This save has no floor furniture.".into());
     }
     let mut ids = BTreeMap::new();
     let mut early = Vec::with_capacity(items.len());
     for (i, item) in items.iter().enumerate() {
         validate_place(item)?;
         if ids.insert(item.id, i).is_some() {
-            return Err(format!("Duplicate preset furniture ID {}.", item.id));
+            return Err(format!("Duplicate furniture ID in this file {}.", item.id));
         }
         early.push(priority(&item.class_name));
     }
@@ -174,13 +171,13 @@ pub(crate) fn build(preset: &Preset) -> Result<Plan, String> {
             let id = row.wired_id;
             let &placement = ids
                 .get(&id)
-                .ok_or_else(|| format!("No furniture for WIRED preset ID {id}."))?;
+                .ok_or_else(|| format!("No furniture for WIRED saved ID {id}."))?;
             let class = &items[placement].class_name;
             if Kind::from_code(class) != Some(kind) {
-                return Err(format!("{class} is not a {kind:?} WIRED (preset ID {id})."));
+                return Err(format!("{class} is not a {kind:?} WIRED (saved ID {id})."));
             }
             if configured[placement].replace((kind, index)).is_some() {
-                return Err(format!("Duplicate WIRED configuration for preset ID {id}."));
+                return Err(format!("Duplicate WIRED configuration for saved ID {id}."));
             }
             let first = priority(class);
             let snapshot = matches!(
@@ -192,7 +189,7 @@ pub(crate) fn build(preset: &Preset) -> Result<Plan, String> {
             );
             for target in row.items.iter().chain(&row.second_items) {
                 let &linked = ids.get(target).ok_or_else(|| {
-                    format!("WIRED preset ID {id} references missing furniture {target}.")
+                    format!("WIRED saved ID {id} references missing furniture {target}.")
                 })?;
                 // Snapshot WIRED captures the live pose at save time. Never
                 // move a parked trigger onto a stack, or record its parking tile.
@@ -227,7 +224,7 @@ pub(crate) fn build(preset: &Preset) -> Result<Plan, String> {
             .cmp(&(y.x, y.y))
             .then_with(|| x.z.total_cmp(&y.z))
             // Count same-height stacks as needing support if a trigger
-            // shares that layer. Keep the order independent of preset IDs.
+            // shares that layer. Keep the order independent of saved IDs.
             .then_with(|| b.is_trigger().cmp(&a.is_trigger()))
             .then_with(|| a.id.cmp(&b.id))
     });

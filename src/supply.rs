@@ -12,7 +12,18 @@ pub const SOURCES: [&str; 4] = [
     "Prefer Builders' Club",
     "Builders' Club only",
 ];
-pub const HELPERS: [&str; 3] = ["Natural stacking", "Choose in room", "Drop a spare"];
+pub const SPARE: &str = "Drop a spare";
+pub const EXISTING: &str = "Use a stack tile in the room";
+pub const NATURAL: &str = "Don't use a stack tile";
+pub const HELPERS: [&str; 3] = [SPARE, EXISTING, NATURAL];
+
+pub fn stacking_label(helper: &str) -> &'static str {
+    match helper {
+        "Natural stacking" | NATURAL => NATURAL,
+        "Choose in room" | EXISTING => EXISTING,
+        _ => SPARE,
+    }
+}
 pub const SIZES: [(&str, &str); 6] = [
     ("1 × 1", "tile_stackmagic"),
     ("1 × 2", "tile_stackmagic1"),
@@ -61,10 +72,11 @@ impl Options {
             .find(|(s, _)| *s == size)
             .unwrap_or(&SIZES[0])
             .1;
-        let drop_spare = helper == HELPERS[2];
+        let helper = stacking_label(helper);
+        let drop_spare = helper == SPARE;
         Self {
             source,
-            stack: (drop_spare || helper == HELPERS[1]).then_some(code),
+            stack: (helper != NATURAL).then_some(code),
             drop_spare,
         }
     }
@@ -159,7 +171,18 @@ impl Stock {
                 if available {
                     cart.capacity_shortage += short - bc;
                 }
-                cart.missing.push(format!("{} × {code}", short - bc))
+                let count = short - bc;
+                if options.spare() == Some(code.as_str()) {
+                    cart.spare_missing = true;
+                    let size = options.stack_label();
+                    cart.missing.push(if count == 1 {
+                        format!("{size} stack tile")
+                    } else {
+                        format!("{count} stack tiles ({size})")
+                    });
+                } else {
+                    cart.missing.push(format!("{count} × {code}"));
+                }
             }
             if available {
                 offers.insert(code.clone(), bc);
@@ -254,10 +277,11 @@ pub struct Cart {
     pub extra_floor: BTreeSet<Tile>,
     pub spare: Option<Supply>,
     pub missing: Vec<String>,
+    pub spare_missing: bool,
 }
 
 pub fn helper_item(code: &str) -> Result<Place, String> {
-    placement::stack_size(code).ok_or("Unknown Magic Tile size.")?;
+    placement::stack_size(code).ok_or("Unknown stack tile size.")?;
     Ok(Place {
         id: 0,
         class_name: code.into(),

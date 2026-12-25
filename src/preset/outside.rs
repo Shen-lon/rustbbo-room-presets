@@ -35,6 +35,22 @@ impl Outside {
 }
 
 impl Preset {
+    pub fn forget_outside(&mut self) {
+        let w = &mut self.wired;
+        for rows in [
+            &mut w.effects,
+            &mut w.conditions,
+            &mut w.triggers,
+            &mut w.selectors,
+            &mut w.addons,
+            &mut w.variables,
+        ] {
+            for row in rows {
+                row.outside = None;
+            }
+        }
+    }
+
     fn outside(&self) -> impl Iterator<Item = &Outside> {
         let w = &self.wired;
         w.effects
@@ -110,7 +126,7 @@ fn check<'a>(links: impl Iterator<Item = &'a Outside>) -> Result<(), String> {
     for row in links {
         if row.room_id != room.id {
             return Err(format!(
-                "Outside furniture links belong to room {}. Open that room or export again without outside links.",
+                "These links belong to room {}. Open that room or turn off Keep outside links on the Paste tab.",
                 row.room_id
             ));
         }
@@ -142,7 +158,7 @@ fn check<'a>(links: impl Iterator<Item = &'a Outside>) -> Result<(), String> {
     }
     if let Some((id, class)) = needed.first_key_value() {
         return Err(format!(
-            "Outside furniture {class} (room ID {id}) is missing or changed. Restore it or export the selection again."
+            "Outside furniture {class} (room ID {id}) is missing or changed. Restore it or turn off Keep outside links on the Paste tab."
         ));
     }
     Ok(())

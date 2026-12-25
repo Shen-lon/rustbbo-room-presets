@@ -8,7 +8,12 @@ use serde_json::{Value, json};
 mod trigger_tests;
 
 fn room(json: Value, classes: &[&str]) -> Client<RoomPresets> {
-    let mut c = Client::with(RoomPresets::default());
+    // Most fixtures exercise placement without a helper. The default spare
+    // and existing-tile paths have separate end-to-end cases.
+    let mut c = Client::with(RoomPresets {
+        stacking: supply::NATURAL.into(),
+        ..Default::default()
+    });
     c.room_is_mine();
     c.when(|| Wired.can_edit(), true);
     c.when(|| Camera.zoom(), Zoom::Normal);
@@ -65,8 +70,8 @@ fn lamp() -> Value {
 
 fn load(c: &mut Client<RoomPresets>) {
     c.open(RoomPresets::PANEL)
-        .click("Import preset")
-        .click("Paste JSON");
+        .tab("Paste")
+        .click("From clipboard");
     c.wait(Duration::from_secs(3));
 }
 
@@ -147,61 +152,6 @@ fn no_live_changes(c: &Client<RoomPresets>) {
 }
 
 #[test]
-fn height_test_is_local_and_changes_the_same_three_ghosts_in_place() {
-    let mut c = room(lamp(), &[]);
-    let f = Furni {
-        id: 25.into(),
-        class: owned(-1, "lamp").class,
-        tile: Some((4, 4).into()),
-        direction: Direction::West,
-        state: 3,
-        height: 2.25,
-        ..Default::default()
-    };
-    c.when(|| Furniture.under_pointer(), Some(f.clone()));
-    let layers = [(101, 3.75), (102, 5.25), (103, 6.75)]
-        .map(|(id, z)| (id, given_lamp(&mut c, id, (4, 4), Direction::West, 3, z)));
-    c.command(":heighttest");
-    assert_eq!(changes(&c), 0);
-    no_live_changes(&c);
-    c.command(":ghoststyle 60 cyan");
-    for (id, ghost) in &layers {
-        assert!(changed(&c, *id, ghost, cyan(60)));
-    }
-    c.command(":ghoststyle 60 cyan");
-    c.command(":ghoststyle 101");
-    c.command(":ghoststyle 60 orange");
-    c.command(":ghoststyle on extra");
-    assert_eq!(changes(&c), 3);
-    c.forget();
-    c.command(":ghoststyle off");
-    assert!(changed(&c, 102, &layers[1].1, Paint::new().hide()));
-    c.command(":ghoststyle on");
-    assert!(changed(&c, 102, &layers[1].1, cyan(60)));
-    c.open(RoomPresets::PANEL)
-        .toggle("Cyan highlight")
-        .slide("Opacity (%)", 83);
-    assert!(changed(&c, 101, &layers[0].1, Paint::new().opacity(83)));
-    assert_eq!(removals(&c), 0);
-    no_live_changes(&c);
-    c.forget();
-    c.command(":heighttest");
-    assert_eq!(removals(&c), 3);
-    assert_eq!(changes(&c), 0);
-    for (id, ghost) in layers {
-        assert!(c.did(|| GhostId(id).remove()));
-        c.when(|| ghost.clone().opacity(83).show(), GhostId(id + 100));
-    }
-    c.when(|| Furniture.under_pointer(), None);
-    c.when(|| Furniture.all(), vec![Furni::default(), f]);
-    c.command(":heighttest");
-    c.forget();
-    c.press(Key::Escape);
-    assert_eq!(removals(&c), 3);
-    assert!(c.did(|| GhostId(201).remove()));
-}
-
-#[test]
 fn pinned_ghost_style_controls_refresh_labels_and_do_not_recreate_furniture() {
     let mut c = room(lamp(), &["lamp"]);
     c.when(|| Pointer.tile(), Some((3, 4).into()));
@@ -211,7 +161,9 @@ fn pinned_ghost_style_controls_refresh_labels_and_do_not_recreate_furniture() {
     assert!(c.click_tile((3, 4)).is_cancelled());
     c.wait(Duration::from_secs(1));
     given_lamp(&mut c, 502, (3, 4), Direction::North, 0, 2.5);
-    c.open(RoomPresets::PANEL).toggle("Show heights");
+    c.open(RoomPresets::PANEL)
+        .click("Preview options")
+        .toggle("Show heights");
     assert!(c.draws("2.5"));
     c.forget();
     c.open(RoomPresets::PANEL).toggle("Show ghosts");
@@ -288,7 +240,9 @@ fn native_preview_uses_lowest_floor_saved_rotation_and_state_even_under_a_stack(
             .any(|m| matches!(m.drawing, Drawing::Image(_)))
     );
     assert!(!c.draws("3.25"));
-    c.open(RoomPresets::PANEL).toggle("Show heights");
+    c.open(RoomPresets::PANEL)
+        .click("Preview options")
+        .toggle("Show heights");
     assert!(c.draws("3.25") && c.draws("5.5"));
     let offsets = |c: &mut Client<RoomPresets>| {
         c.drawn()
@@ -353,7 +307,9 @@ fn close_layers_keep_their_saved_height_and_share_one_label() {
     given_lamp(&mut c, 301, (1, 1), Direction::North, 0, 0.0);
     given_lamp(&mut c, 302, (1, 1), Direction::North, 0, 0.1);
     load(&mut c);
-    c.open(RoomPresets::PANEL).toggle("Show heights");
+    c.open(RoomPresets::PANEL)
+        .click("Preview options")
+        .toggle("Show heights");
     let at = Anchor::Tile((1, 1).into());
     assert_eq!(
         c.drawn()
@@ -363,7 +319,6 @@ fn close_layers_keep_their_saved_height_and_share_one_label() {
         1
     );
     c.forget();
-    c.command(":heighttest");
     assert_eq!(removals(&c), 0);
     c.press(Key::Escape);
     assert!(c.did(|| GhostId(301).remove()) && c.did(|| GhostId(302).remove()));
@@ -385,7 +340,10 @@ fn ghost_cutoff_is_strict_and_counts_stacked_items_not_unique_tiles() {
         c.when(|| Pointer.tile(), Some((3, 4).into()));
         c.when(|| Room.height((4, 4)), Some(0.0));
         load(&mut c);
-        assert_eq!(c.open(RoomPresets::PANEL).shows("Show ghosts"), count < 200);
+        assert_eq!(
+            c.open(RoomPresets::PANEL).shows("Preview options"),
+            count < 200
+        );
         c.wait(Duration::from_secs(2));
         c.command(":ghoststyle 40 plain");
         let drawn = changes(&c);
@@ -413,13 +371,13 @@ fn typed_coordinates_preview_and_editing_clears_the_old_destination() {
     c.wait(Duration::from_secs(1));
     assert!(c.draws("Start (5, 2)"));
     let ready = c.open(RoomPresets::PANEL).story();
-    assert!(ready.contains("Start import"), "{ready}");
+    assert!(ready.contains("Paste here"), "{ready}");
     c.open(RoomPresets::PANEL)
         .write("X", "-1")
         .click("Preview here");
     let error = c.open(RoomPresets::PANEL).story();
     assert!(
-        error.contains("whole numbers") && !error.contains("Start import"),
+        error.contains("whole numbers") && !error.contains("Paste here"),
         "{error}"
     );
     assert!(c.did(|| GhostId(801).remove()));
@@ -430,7 +388,7 @@ fn typed_coordinates_preview_and_editing_clears_the_old_destination() {
         .click("Preview here");
     c.wait(Duration::from_secs(1));
     assert!(c.draws("Start (0, 0)"));
-    c.open(RoomPresets::PANEL).click("Start import");
+    c.open(RoomPresets::PANEL).click("Paste here");
     assert!(c.question().unwrap().contains("(0, 0)"));
     assert!(!c.did(|| Inventory.place_at(-1, (0, 0))));
     c.forget();
@@ -457,11 +415,11 @@ fn command_accepts_filename_or_picker_and_can_move_an_open_preview() {
     c.wait(Duration::from_secs(1));
     assert!(c.draws("Start (7, 2)"));
     c.forget();
-    c.open(RoomPresets::PANEL).click("Back to presets");
+    c.open(RoomPresets::PANEL).click("Back");
     assert!(c.did(|| GhostId(802).remove()));
     given_lamp(&mut c, 805, (2, 3), Direction::North, 0, 0.0);
     c.command(":importpreset 2 3");
-    c.open(RoomPresets::PANEL).click("Paste JSON");
+    c.open(RoomPresets::PANEL).click("From clipboard");
     c.wait(Duration::from_secs(3));
     assert!(c.draws("Start (2, 3)"));
     c.forget();
@@ -520,14 +478,77 @@ fn import_command_checks_numbers_and_preserves_filename_only_form() {
 }
 
 #[test]
+fn copy_paste_defaults_and_folder_navigation() {
+    let mut c = Client::with(RoomPresets::default());
+    c.room_is_mine();
+    c.when(|| Wired.can_edit(), true);
+    c.when(|| Camera.zoom(), Zoom::Normal);
+    c.when(|| Camera.is_mirrored(), false);
+    assert_eq!(c.plugin().stacking, "Drop a spare");
+    assert!(c.plugin().library.keep_links);
+    c.when(
+        || Inventory.furni(),
+        vec![owned(-1, "lamp"), owned(-2, "tile_stackmagic")],
+    );
+    c.when(
+        || Storage.names(),
+        vec![
+            "Zoo.json".into(),
+            "Base.JSON".into(),
+            "bc-v1-Com.cache".into(),
+            "readme.txt".into(),
+        ],
+    );
+    c.when(
+        || Storage.read_bytes("Base.JSON"),
+        Some(lamp().to_string().into_bytes()),
+    );
+    mock_preview(&mut c, &lamp(), (3, 4), 0.0);
+    let story = c.open(RoomPresets::PANEL).tab("Paste").story();
+    assert!(
+        story.find("Base.JSON").unwrap() < story.find("Zoo.json").unwrap(),
+        "{story}"
+    );
+    for unwanted in ["bc-v1", "readme", "preset", "Import", "Export", "•"] {
+        assert!(!story.contains(unwanted), "{story}");
+    }
+    c.open(RoomPresets::PANEL).click("Base.JSON");
+    c.wait(Duration::from_secs(3));
+    assert!(c.click_tile((3, 4)).is_cancelled());
+    c.wait(Duration::from_secs(1));
+    assert!(c.open(RoomPresets::PANEL).shows("Choose stack tile spot"));
+    no_live_changes(&c);
+    c.open(RoomPresets::PANEL).click("Back");
+    c.when(
+        || Storage.names(),
+        (0..10)
+            .map(|i| format!("area-{i}.json"))
+            .collect::<Vec<_>>(),
+    );
+    let story = c
+        .open(RoomPresets::PANEL)
+        .click("Refresh list")
+        .write("Find a save", "AREA-3")
+        .story();
+    assert!(
+        story.contains("area-3.json") && !story.contains("area-5.json"),
+        "{story}"
+    );
+    c.open(RoomPresets::PANEL)
+        .tab("Settings")
+        .pick("Stacking", supply::NATURAL);
+    assert!(!c.open(RoomPresets::PANEL).shows("Stack tile size"));
+}
+
+#[test]
 fn settings_persist_on_restart() {
     let mut c = room(lamp(), &["lamp", "tile_stackmagic2"]);
     c.open(RoomPresets::PANEL)
-        .click("Settings")
+        .tab("Settings")
         .pick("Furniture source", "Prefer inventory")
         .pick("Stacking", "Drop a spare")
         .pick("Stack tile size", "2 × 2")
-        .click("Done");
+        .tab("Copy");
     c.restart();
     assert_eq!(c.plugin().stack_size, "2 × 2");
     assert_eq!(c.plugin().source, "Prefer inventory");
@@ -535,22 +556,59 @@ fn settings_persist_on_restart() {
 }
 
 #[test]
+fn copy_and_paste_shortcuts_select_the_right_tab_without_a_job() {
+    let mut c = room(lamp(), &["lamp"]);
+    for (command, label) in [
+        (":paste", "Keep outside links"),
+        (":copy", "Save whole room"),
+        (":paste", "Your saves"),
+    ] {
+        c.command(command);
+        assert!(c.open(RoomPresets::PANEL).shows(label), "{command}");
+    }
+}
+
+#[test]
+fn missing_spare_alternatives_only_change_the_current_paste() {
+    for (alternative, next) in [
+        ("No tile this time", "Paste here"),
+        ("Use room tile", "Select stack tile"),
+    ] {
+        let mut c = room(lamp(), &["lamp"]);
+        c.open(RoomPresets::PANEL)
+            .tab("Settings")
+            .pick("Stacking", "Drop a spare")
+            .tab("Copy");
+        load(&mut c);
+        c.open(RoomPresets::PANEL).click(alternative);
+        c.wait(Duration::from_secs(3));
+        assert!(c.click_tile((3, 4)).is_cancelled());
+        c.wait(Duration::from_secs(1));
+        let story = c.open(RoomPresets::PANEL).story();
+        assert!(story.contains(next), "{story}");
+        assert_eq!(c.plugin().stacking, "Drop a spare");
+        assert!(!c.done().iter().any(|s| s.contains("place_at")));
+    }
+}
+
+#[test]
 fn inventory_only_never_asks_bc_even_with_a_spare_or_after_refresh() {
     let mut c = room(lamp(), &[]);
     c.open(RoomPresets::PANEL)
-        .click("Settings")
+        .tab("Settings")
         .pick("Stacking", "Drop a spare")
         .pick("Stack tile size", "4 × 4")
-        .click("Done");
+        .tab("Copy");
     load(&mut c);
     let before = c.open(RoomPresets::PANEL).story();
-    assert!(before.contains("1 × lamp") && before.contains("1 × tile_stackmagic4x4"));
+    assert!(before.contains("1 × lamp") && before.contains("4 × 4 stack tile"));
+    assert!(!before.contains("tile_stackmagic"));
     c.when(|| Inventory.furni(), vec![owned(-40, "lamp")]);
-    c.open(RoomPresets::PANEL).click("Refresh availability");
+    c.open(RoomPresets::PANEL).click("Check again");
     c.wait(Duration::from_secs(3));
     let story = c.open(RoomPresets::PANEL).story();
     assert!(
-        story.contains("tile_stackmagic4x4") && story.contains("was skipped"),
+        story.contains("4 × 4 stack tile") && story.contains("Using inventory only"),
         "{story}"
     );
     assert!(!story.contains("1 × lamp"), "{story}");
@@ -581,7 +639,7 @@ fn switching_from_club_to_inventory_cancels_the_scan_and_ignores_late_replies() 
     ));
     c.happens(packet);
     c.wait(Duration::from_secs(9));
-    c.open(RoomPresets::PANEL).click("Refresh availability");
+    c.open(RoomPresets::PANEL).click("Check again");
     c.wait(Duration::from_secs(2));
     assert!(!c.did(|| Outgoing::BuildersClubQueryFurniCount.send(())));
     assert!(!c.did(|| Outgoing::GetCatalogIndex.send("BUILDERS_CLUB")));
@@ -589,7 +647,7 @@ fn switching_from_club_to_inventory_cancels_the_scan_and_ignores_late_replies() 
     assert!(!c.done().iter().any(|call| call.contains("Packets.send")));
     let story = c.open(RoomPresets::PANEL).story();
     assert!(
-        story.contains("was skipped") && !story.contains("timed out"),
+        story.contains("Using inventory only") && !story.contains("timed out"),
         "{story}"
     );
     c.open(RoomPresets::PANEL)
@@ -607,15 +665,15 @@ fn club_outage_falls_back_to_inventory_only_when_permitted() {
     ] {
         let mut c = room(lamp(), &["lamp"]);
         c.open(RoomPresets::PANEL)
-            .click("Settings")
+            .tab("Settings")
             .pick("Furniture source", mode)
-            .click("Done");
+            .tab("Copy");
         load(&mut c);
         c.wait(Duration::from_secs(8));
         assert_eq!(c.click_tile((3, 4)).is_cancelled(), fallback, "{mode}");
         c.wait(Duration::from_secs(1));
         let story = c.open(RoomPresets::PANEL).story();
-        assert_eq!(story.contains("Start import"), fallback, "{story}");
+        assert_eq!(story.contains("Paste here"), fallback, "{story}");
         assert!(!c.did(|| Inventory.place_at(-1, (3, 4))));
     }
 }
@@ -637,12 +695,12 @@ fn snapshot_offsets_can_extend_beyond_the_preset_but_must_land_in_the_room() {
     c.wait(Duration::from_secs(1));
     let story = c.open(RoomPresets::PANEL).story();
     assert!(
-        story.contains("Snapshot position") && !story.contains("Start import"),
+        story.contains("Snapshot position") && !story.contains("Paste here"),
         "{story}"
     );
     assert!(c.click_tile((2, 2)).is_cancelled());
     c.wait(Duration::from_secs(1));
-    assert!(c.open(RoomPresets::PANEL).story().contains("Start import"));
+    assert!(c.open(RoomPresets::PANEL).story().contains("Paste here"));
 }
 
 #[test]
@@ -661,10 +719,10 @@ fn spare_uses_a_separate_inventory_id_and_is_returned() {
     let mut c = room(lamp(), &["lamp", "tile_stackmagic2"]);
     mock_preview(&mut c, &lamp(), (5, 5), 0.0);
     c.open(RoomPresets::PANEL)
-        .click("Settings")
+        .tab("Settings")
         .pick("Stacking", "Drop a spare")
         .pick("Stack tile size", "2 × 2")
-        .click("Done");
+        .tab("Copy");
     for x in 0..=7 {
         for y in 0..=7 {
             c.when(|| Room.height((x, y)), Some(0.0))
@@ -673,11 +731,15 @@ fn spare_uses_a_separate_inventory_id_and_is_returned() {
     load(&mut c);
     assert!(c.click_tile((5, 5)).is_cancelled());
     c.wait(Duration::from_secs(1));
-    c.open(RoomPresets::PANEL).click("Choose an empty area");
+    c.open(RoomPresets::PANEL).click("Choose stack tile spot");
     // Its upper-right edge overlaps the layout, so it must remain in pick mode.
     assert!(c.click_tile((4, 4)).is_cancelled());
+    assert!(
+        c.open(RoomPresets::PANEL)
+            .shows("Select where to drop the stack tile")
+    );
     assert!(c.click_tile((1, 1)).is_cancelled());
-    c.open(RoomPresets::PANEL).click("Start import");
+    c.open(RoomPresets::PANEL).click("Paste here");
     assert!(c.question().is_some());
     assert!(!c.did(|| Inventory.place_at(-2, (1, 1))));
     c.say_yes();
@@ -723,7 +785,7 @@ fn skip_only_advances_one_save_and_automatic_skip_keeps_processing() {
     load(&mut c);
     c.click_tile((3, 4));
     c.wait(tick);
-    c.open(RoomPresets::PANEL).click("Start import");
+    c.open(RoomPresets::PANEL).click("Paste here");
     c.say_yes();
     for i in 0..4 {
         c.wait(tick);
@@ -785,7 +847,7 @@ fn skipped_drop_does_not_bind_a_late_id_to_another_copy_or_a_wired_selection() {
     load(&mut c);
     c.click_tile((3, 4));
     c.wait(tick);
-    c.open(RoomPresets::PANEL).click("Start import");
+    c.open(RoomPresets::PANEL).click("Paste here");
     c.say_yes();
     c.wait(Duration::from_secs(20));
     assert!(c.did(|| Inventory.place_at(-2, (3, 4))));
@@ -819,7 +881,7 @@ fn rejected_variable_save() -> Client<RoomPresets> {
     load(&mut c);
     assert!(c.click_tile((3, 4)).is_cancelled());
     c.wait(Duration::from_secs(1));
-    c.open(RoomPresets::PANEL).click("Start import");
+    c.open(RoomPresets::PANEL).click("Paste here");
     c.say_yes();
     c.wait(Duration::from_millis(400));
     placed(&mut c, owned(-2, var), 71330, (3, 4));

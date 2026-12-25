@@ -277,8 +277,8 @@ fn window_and_commands_work_in_sdk_and_leave_room_cancels() {
         vec![item(601, "wf_xtra_or_eval", 9), item(202, "lamp", 6)],
     );
     c.open(RoomPresets::PANEL)
-        .write("File name", "OR test")
-        .click("Export all");
+        .write("Save name", "OR test")
+        .click("Save whole room");
     c.wait(Duration::from_secs(1));
     assert!(c.did(|| Outgoing::WiredGetAllVariablesDiffs.send(0i32)));
     assert!(!c.happens(variables(true)).is_cancelled());
@@ -349,8 +349,8 @@ fn furniture_only_saves_without_network_and_keeps_old_files() {
     c.when(|| Furniture.all(), vec![item(1, "lamp", 1)]);
     for expected in ["Test.json", "Test-2.json"] {
         c.open(RoomPresets::PANEL)
-            .write("File name", "Test")
-            .click("Export all");
+            .write("Save name", "Test")
+            .click("Save whole room");
         c.wait(Duration::from_secs(2));
         assert_eq!(c.plugin().last, expected);
     }
@@ -387,7 +387,7 @@ fn picker_includes_corners_and_stacks_and_only_captures_two_clicks() {
     assert!(!c.click_tile((3, 4)).is_cancelled());
     let picked = Area::between((6, 7).into(), (9, 8).into());
     assert_eq!(c.plugin().picker.unwrap().pick, Pick::Ready(picked));
-    c.open(RoomPresets::PANEL).click("Export area");
+    c.open(RoomPresets::PANEL).click("Save");
     c.wait(Duration::from_secs(1));
     assert!(c.plugin().picker.is_none());
     assert!(!c.happens(variables(true)).is_cancelled());
@@ -417,7 +417,7 @@ fn single_tile_uses_furni_anchor_and_skips_adjacent_stack() {
     );
     c.open(RoomPresets::PANEL)
         .click("Use just this tile")
-        .click("Export area");
+        .click("Save");
     c.wait(Duration::from_secs(2));
     let v: Value = serde_json::from_slice(&c.plugin().latest).unwrap();
     assert_eq!(v["furni"].as_array().unwrap().len(), 2);
@@ -472,7 +472,7 @@ fn escaping_reselecting_and_leaving_clear_the_picker() {
     c.open(RoomPresets::PANEL).click("Select area");
     assert!(c.click_tile((2, 2)).is_cancelled());
     assert!(c.click_tile((4, 5)).is_cancelled());
-    c.open(RoomPresets::PANEL).click("Reselect");
+    c.open(RoomPresets::PANEL).click("Select again");
     assert_eq!(c.plugin().picker.unwrap().pick, Pick::First);
     c.happens(RoomLeft { id: 1 });
     assert!(c.plugin().picker.is_none());

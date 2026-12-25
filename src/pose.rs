@@ -336,7 +336,7 @@ impl Pose {
                         }
                     } else if (same_tile || self.release) && (z - top).abs() > target.tolerance {
                         return Err(format!(
-                            "Room ID {} needs height {z:.2}. Adjust the stack or use a Magic Tile.",
+                            "Room ID {} needs height {z:.2}. Adjust the stack or use a stack tile.",
                             f.id
                         ));
                     }

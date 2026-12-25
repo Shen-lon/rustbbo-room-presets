@@ -1,23 +1,23 @@
 [package]
 name = "room-presets-ghost-test"
-version = "0.8.0"
+version = "0.9.0"
 edition = "2024"
-authors = ["Room Presets"]
+authors = ["Shen-lon"]
 publish = false
 
 [package.metadata.plugin]
 icon = "icon.png"
-name = { en = "Room Presets" }
-description = { en = "Import and export G-Presets with WIRED settings. Preview stacks using Rustbbo's native ghosts in :presets." }
+name = { en = "Copy-Pasting" }
+description = { en = "Copy a room or a selection, then preview and paste furniture and WIRED together. Type :copy to open." }
 
 [package.metadata.plugin.permissions]
 packets = { en = "Read and save WIRED, match variable IDs and place your items with their saved rotation and settings." }
 inventory = { en = "Match required furniture against your inventory and confirm placement." }
-use_inventory = { en = "Place matching items after you confirm an import." }
-read_clipboard = { en = "Read G-Presets JSON only when you click Paste JSON." }
-furni = { en = "Stage imported triggers, apply states and snapshots, and move a Magic Tile if selected." }
-clipboard = { en = "Copy the saved preset only when you press Copy JSON." }
-users = { en = "Use room clicks to select export and staging areas, the import origin or your Magic Tile." }
+use_inventory = { en = "Place items after you confirm where to paste." }
+read_clipboard = { en = "Read a layout only when you choose From clipboard." }
+furni = { en = "Keep triggers apart during setup, restore snapshots and move the stack tile you choose." }
+clipboard = { en = "Copy a save to the clipboard when you ask." }
+users = { en = "Use your room clicks to select what to copy and where to paste." }
 
 [lib]
 crate-type = ["cdylib"]

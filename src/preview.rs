@@ -188,7 +188,7 @@ pub fn tile(x: &str, y: &str) -> Result<Tile, String> {
 
 /// Plugin filenames cannot contain whitespace, commas or parentheses.
 pub fn command(words: &str) -> Result<(&str, Option<Tile>), String> {
-    let usage = "Use :importpreset my-room.json 4 3 or :importpreset 4 3.";
+    let usage = "Use :paste my-room 4 3 or :paste 4 3.";
     let words = words.trim();
     if words.is_empty() {
         return Ok(("", None));

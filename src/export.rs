@@ -51,13 +51,13 @@ impl Export {
 
     pub fn status(&self) -> String {
         if self.floor.is_some() {
-            return "Reading floor heights…".into();
+            return "Reading floor heights...".into();
         }
         if self.layout.next().is_none() {
-            return "Saving JSON…".into();
+            return "Saving...".into();
         }
         if !self.got_variables {
-            return "Reading room variables…".into();
+            return "Reading room variables...".into();
         }
         format!("Reading {}", self.layout.next().unwrap())
     }
@@ -250,5 +250,5 @@ pub(crate) fn file_name(label: &str, room: i32, existing: &[String]) -> Result<S
             return Ok(name);
         }
     }
-    Err("Preset folder full. Back up your files before clearing space.".into())
+    Err("The saves folder is full. Back up files before clearing space.".into())
 }

@@ -38,7 +38,7 @@ fn area() -> Option<Area> {
 }
 
 #[test]
-fn area_checkbox_keeps_only_outside_links_and_export_all_still_remaps_everything() {
+fn area_always_keeps_outside_links_and_export_all_still_remaps_everything() {
     let mut c = builder(vec![item(601, "wf_xtra_or_eval", 9), item(202, "lamp", 6)]);
     let complete = |c: &mut Client<RoomPresets>| {
         c.wait(Duration::from_secs(1));
@@ -48,13 +48,11 @@ fn area_checkbox_keeps_only_outside_links_and_export_all_still_remaps_everything
         c.wait(Duration::from_secs(1));
         serde_json::from_slice::<Value>(&c.plugin().latest).unwrap()
     };
-    assert!(!c.plugin().save_outside);
+    assert!(c.plugin().library.keep_links);
     c.open(RoomPresets::PANEL).click("Select area");
     assert!(c.click_tile((9, 8)).is_cancelled());
     assert!(c.click_tile((9, 8)).is_cancelled());
-    c.open(RoomPresets::PANEL)
-        .toggle("Save outside the range furnis by ID")
-        .click("Export area");
+    c.open(RoomPresets::PANEL).click("Save");
     let partial = complete(&mut c);
     assert_eq!(partial["furni"].as_array().unwrap().len(), 1);
     let addon = &partial["wired"]["addons"][0];
@@ -66,7 +64,7 @@ fn area_checkbox_keeps_only_outside_links_and_export_all_still_remaps_everything
             "items":[{"index":0,"furniId":202,"className":"lamp"}]
         })
     );
-    c.open(RoomPresets::PANEL).click("Export all");
+    c.open(RoomPresets::PANEL).click("Save whole room");
     let full = complete(&mut c);
     assert_eq!(full["furni"].as_array().unwrap().len(), 2);
     let addon = &full["wired"]["addons"][0];
@@ -190,25 +188,32 @@ fn import_rechecks_outside_links_before_dropping_and_again_before_saving() {
             "secondItems":[{"index":0,"furniId":2,"className":"chair"}]
         }}]}
     });
-    for remove in ["at confirmation", "after drop", "never"] {
+    for remove in ["at confirmation", "after drop", "never", "ignore outside"] {
         let mut c = Client::with(RoomPresets::default());
         c.room_is_mine();
         c.when(|| Wired.can_edit(), true);
         c.when(|| Camera.zoom(), Zoom::Normal);
         c.when(|| Camera.is_mirrored(), false);
+        c.open(RoomPresets::PANEL)
+            .tab("Settings")
+            .pick("Stacking", supply::NATURAL);
         c.when(|| Clipboard.read(), Some(fixture.to_string()));
         crate::import_tests::mock_preview(&mut c, &fixture, (3, 4), 0.0);
         c.when(|| Room.height((3, 4)), Some(0.0));
         c.when(|| Furniture.with_id(1.into()), Some(item(1, "lamp", 8)));
         c.when(|| Furniture.with_id(2.into()), Some(item(2, "chair", 9)));
         let owned = c.has_furni(code);
-        c.open(RoomPresets::PANEL)
-            .click("Import preset")
-            .click("Paste JSON");
+        c.open(RoomPresets::PANEL).tab("Paste");
+        if remove == "ignore outside" {
+            c.when(|| Furniture.with_id(1.into()), None);
+            c.when(|| Furniture.with_id(2.into()), None);
+            c.open(RoomPresets::PANEL).toggle("Keep outside links");
+        }
+        c.open(RoomPresets::PANEL).click("From clipboard");
         c.wait(Duration::from_secs(3));
         assert!(c.click_tile((3, 4)).is_cancelled());
         c.wait(Duration::from_secs(1));
-        c.open(RoomPresets::PANEL).click("Start import");
+        c.open(RoomPresets::PANEL).click("Paste here");
         if remove == "at confirmation" {
             c.when(|| Furniture.with_id(1.into()), None);
         }
@@ -235,6 +240,8 @@ fn import_rechecks_outside_links_before_dropping_and_again_before_saving() {
         c.wait(Duration::from_secs(1));
         if remove == "after drop" {
             assert!(!c.done().iter().any(|s| s.contains("UpdateAction")));
+        } else if remove == "ignore outside" {
+            assert!(c.did(|| Outgoing::UpdateAction.send(((700, 0, "", 0), (0, 0, 0, 0, 0)))));
         } else {
             assert!(c.did(|| {
                 Outgoing::UpdateAction.send(((700, 0, "", vec![1]), (0, 0, 0, 0, vec![2])))
