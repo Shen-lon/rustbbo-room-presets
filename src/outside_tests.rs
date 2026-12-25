@@ -197,6 +197,7 @@ fn import_rechecks_outside_links_before_dropping_and_again_before_saving() {
         c.when(|| Camera.zoom(), Zoom::Normal);
         c.when(|| Camera.is_mirrored(), false);
         c.when(|| Clipboard.read(), Some(fixture.to_string()));
+        crate::import_tests::mock_preview(&mut c, &fixture, (3, 4), 0.0);
         c.when(|| Room.height((3, 4)), Some(0.0));
         c.when(|| Furniture.with_id(1.into()), Some(item(1, "lamp", 8)));
         c.when(|| Furniture.with_id(2.into()), Some(item(2, "chair", 9)));

@@ -20,6 +20,7 @@ fn room(json: Value, classes: &[&str]) -> Client<RoomPresets> {
             ..Default::default()
         }),
     );
+    mock_preview(&mut c, &json, (3, 4), 0.0);
     c.when(|| Clipboard.read(), Some(json.to_string()));
     c.when(
         || Inventory.furni(),
@@ -69,29 +70,62 @@ fn load(c: &mut Client<RoomPresets>) {
     c.wait(Duration::from_secs(3));
 }
 
-// The SDK mock treats calls with a result as questions. Give each expected
-// request a distinct handle, then assert the paint written to that handle.
+// The SDK mock treats show() as a question. Give the expected initial ghost
+// an ID, then check changes and removals against that exact ID.
 fn given_lamp(
     c: &mut Client<RoomPresets>,
-    id: u64,
+    id: u32,
     tile: (i32, i32),
     dir: Direction,
     state: i32,
-    height: Option<f32>,
-) {
-    c.when(
-        || match height {
-            Some(z) => Scenery.show_ghost("lamp", (tile.0, tile.1, z), dir, state),
-            None => Scenery.show_ghost("lamp", tile, dir, state),
-        },
-        Some(Ghost { id }),
-    );
+    z: f32,
+) -> Ghost {
+    let ghost = Ghost::new("lamp", tile)
+        .direction(dir)
+        .state(state)
+        .height(z);
+    c.when(|| ghost.clone().paint(cyan(78)).show(), GhostId(id));
+    ghost
 }
 
-fn paint_count(c: &Client<RoomPresets>) -> usize {
+pub(crate) fn mock_preview(
+    c: &mut Client<RoomPresets>,
+    json: &Value,
+    origin: (i32, i32),
+    base: f32,
+) {
+    let Ok(items) = serde_json::from_value::<Vec<preset::Place>>(json["furni"].clone()) else {
+        return;
+    };
+    if items.len() >= 200 {
+        return;
+    }
+    for (i, item) in items.iter().enumerate() {
+        let Some(&direction) = Direction::ALL.get(item.rotation as usize) else {
+            continue;
+        };
+        let tile = (origin.0 + item.location.x, origin.1 + item.location.y);
+        let ghost = Ghost::new(&item.class_name, tile)
+            .direction(direction)
+            .state(item.preview_state())
+            .height(base + item.location.z)
+            .paint(cyan(78));
+        c.when(|| ghost.show(), GhostId(1000 + i as u32));
+    }
+}
+
+fn changes(c: &Client<RoomPresets>) -> usize {
     c.done()
         .iter()
-        .filter(|v| v.contains("Scenery.paint("))
+        .filter(|v| v.contains("Scenery.change_ghost("))
+        .count()
+}
+
+fn removals(c: &Client<RoomPresets>) -> usize {
+    assert!(!c.did(|| Scenery.remove_ghosts()));
+    c.done()
+        .iter()
+        .filter(|v| v.contains("Scenery.remove_ghost("))
         .count()
 }
 
@@ -101,8 +135,8 @@ fn cyan(percent: u8) -> Paint {
         .outline(Color::rgb(73, 226, 243))
 }
 
-fn painted(c: &Client<RoomPresets>, id: u64, paint: Paint) -> bool {
-    c.did(|| Scenery.paint(&Things::Ghost(Ghost { id }), &paint))
+fn changed(c: &Client<RoomPresets>, id: u32, ghost: &Ghost, paint: Paint) -> bool {
+    c.did(|| GhostId(id).change(&ghost.clone().paint(paint)))
 }
 
 fn no_live_changes(c: &Client<RoomPresets>) {
@@ -125,51 +159,46 @@ fn height_test_is_local_and_changes_the_same_three_ghosts_in_place() {
         ..Default::default()
     };
     c.when(|| Furniture.under_pointer(), Some(f.clone()));
-    for (id, z) in [(101, 3.75), (102, 5.25), (103, 6.75)] {
-        given_lamp(&mut c, id, (4, 4), Direction::West, 3, Some(z));
-    }
+    let layers = [(101, 3.75), (102, 5.25), (103, 6.75)]
+        .map(|(id, z)| (id, given_lamp(&mut c, id, (4, 4), Direction::West, 3, z)));
     c.command(":heighttest");
-    for id in 101..=103 {
-        assert!(painted(&c, id, cyan(78)));
-    }
-    assert_eq!(paint_count(&c), 3);
+    assert_eq!(changes(&c), 0);
     no_live_changes(&c);
-    // If any change recreates a ghost, it will now get a different handle.
-    for (id, z) in [(201, 3.75), (202, 5.25), (203, 6.75)] {
-        given_lamp(&mut c, id, (4, 4), Direction::West, 3, Some(z));
-    }
-    c.forget();
     c.command(":ghoststyle 60 cyan");
-    for id in 101..=103 {
-        assert!(painted(&c, id, cyan(60)));
+    for (id, ghost) in &layers {
+        assert!(changed(&c, *id, ghost, cyan(60)));
     }
     c.command(":ghoststyle 60 cyan");
     c.command(":ghoststyle 101");
     c.command(":ghoststyle 60 orange");
     c.command(":ghoststyle on extra");
-    assert_eq!(paint_count(&c), 3);
+    assert_eq!(changes(&c), 3);
+    c.forget();
     c.command(":ghoststyle off");
-    assert!(painted(&c, 102, Paint::new().hide()));
+    assert!(changed(&c, 102, &layers[1].1, Paint::new().hide()));
     c.command(":ghoststyle on");
-    assert!(painted(&c, 102, cyan(60).show()));
+    assert!(changed(&c, 102, &layers[1].1, cyan(60)));
     c.open(RoomPresets::PANEL)
         .toggle("Cyan highlight")
         .slide("Opacity (%)", 83);
-    assert!(c.did(|| Scenery.clean(&Things::Ghost(Ghost { id: 101 }))));
-    assert!(painted(&c, 101, Paint::new().opacity(83)));
-    assert!(!c.did(|| Scenery.remove_ghosts()));
+    assert!(changed(&c, 101, &layers[0].1, Paint::new().opacity(83)));
+    assert_eq!(removals(&c), 0);
     no_live_changes(&c);
     c.forget();
     c.command(":heighttest");
-    assert!(c.did(|| Scenery.remove_ghosts()));
-    assert_eq!(paint_count(&c), 0);
+    assert_eq!(removals(&c), 3);
+    assert_eq!(changes(&c), 0);
+    for (id, ghost) in layers {
+        assert!(c.did(|| GhostId(id).remove()));
+        c.when(|| ghost.clone().opacity(83).show(), GhostId(id + 100));
+    }
     c.when(|| Furniture.under_pointer(), None);
     c.when(|| Furniture.all(), vec![Furni::default(), f]);
     c.command(":heighttest");
-    assert!(painted(&c, 201, Paint::new().opacity(83)));
     c.forget();
     c.press(Key::Escape);
-    assert!(c.did(|| Scenery.remove_ghosts()));
+    assert_eq!(removals(&c), 3);
+    assert!(c.did(|| GhostId(201).remove()));
 }
 
 #[test]
@@ -177,42 +206,40 @@ fn pinned_ghost_style_controls_refresh_labels_and_do_not_recreate_furniture() {
     let mut c = room(lamp(), &["lamp"]);
     c.when(|| Pointer.tile(), Some((3, 4).into()));
     c.when(|| Room.floor_height((3, 4)), Some(2.5));
-    given_lamp(&mut c, 501, (3, 4), Direction::North, 0, Some(2.5));
+    let g501 = given_lamp(&mut c, 501, (3, 4), Direction::North, 0, 2.5);
     load(&mut c);
-    assert!(painted(&c, 501, cyan(78)));
     assert!(c.click_tile((3, 4)).is_cancelled());
     c.wait(Duration::from_secs(1));
-    given_lamp(&mut c, 502, (3, 4), Direction::North, 0, Some(2.5));
+    given_lamp(&mut c, 502, (3, 4), Direction::North, 0, 2.5);
     c.open(RoomPresets::PANEL).toggle("Show heights");
     assert!(c.draws("2.5"));
     c.forget();
     c.open(RoomPresets::PANEL).toggle("Show ghosts");
     c.wait(Duration::from_secs(1));
-    assert!(painted(&c, 501, Paint::new().hide()));
+    assert!(changed(&c, 501, &g501, Paint::new().hide()));
     assert!(!c.draws("2.5"));
     assert!(c.draws("Start (3, 4)"));
     c.open(RoomPresets::PANEL).toggle("Show ghosts");
-    assert!(painted(&c, 501, cyan(78).show()));
+    assert!(changed(&c, 501, &g501, cyan(78)));
     assert!(c.draws("2.5"));
     c.open(RoomPresets::PANEL).slide("Opacity (%)", 35);
-    assert!(painted(&c, 501, cyan(35)));
+    assert!(changed(&c, 501, &g501, cyan(35)));
     c.open(RoomPresets::PANEL).slide("Opacity (%)", 0);
     assert!(!c.draws("2.5"));
     c.command(":ghoststyle 65 plain");
-    assert!(c.did(|| Scenery.clean(&Things::Ghost(Ghost { id: 501 }))));
-    assert!(painted(&c, 501, Paint::new().opacity(65).show()));
+    assert!(changed(&c, 501, &g501, Paint::new().opacity(65)));
     assert!(c.draws("2.5"));
     c.command(":ghoststyle reset");
-    assert!(painted(&c, 501, cyan(78)));
+    assert!(changed(&c, 501, &g501, cyan(78)));
     c.wait(Duration::from_secs(2));
-    assert_eq!(paint_count(&c), 6);
-    assert!(!c.did(|| Scenery.remove_ghosts()));
-    assert!(!painted(&c, 502, cyan(78)));
+    assert_eq!(changes(&c), 6);
+    assert_eq!(removals(&c), 0);
+    assert!(!changed(&c, 502, &g501, cyan(78)));
     no_live_changes(&c);
 }
 
 #[test]
-fn handle_failure_shows_only_the_outline_and_does_not_retry_on_every_tick() {
+fn hovering_another_floor_updates_the_same_ids_and_preserves_layer_offsets() {
     let mut c = room(
         json!({"furni":[
             {"id":1,"className":"lamp","location":{"x":0,"y":0,"z":0}},
@@ -221,22 +248,21 @@ fn handle_failure_shows_only_the_outline_and_does_not_retry_on_every_tick() {
         &["lamp", "lamp"],
     );
     c.when(|| Pointer.tile(), Some((3, 4).into()));
-    given_lamp(&mut c, 501, (3, 4), Direction::North, 0, Some(0.0));
-    c.when(
-        || Scenery.show_ghost("lamp", (3, 4, 1.0), Direction::North, 0),
-        None,
-    );
     load(&mut c);
-    assert!(c.did(|| Scenery.remove_ghosts()));
-    assert_eq!(paint_count(&c), 0);
     assert!(c.draws("Start (3, 4)"));
-    assert!(
-        c.open(RoomPresets::PANEL)
-            .shows("Furniture preview unavailable")
-    );
     c.forget();
-    c.wait(Duration::from_secs(1));
-    assert!(!c.did(|| Scenery.remove_ghosts()));
+    c.when(|| Pointer.tile(), Some((4, 4).into()));
+    c.when(|| Room.floor_height((4, 4)), Some(2.5));
+    c.wait(Duration::from_secs(2));
+    assert!(c.draws("Start (4, 4)"));
+    for (id, z) in [(1000, 2.5), (1001, 3.5)] {
+        let expected = Ghost::new("lamp", (4, 4))
+            .direction(Direction::North)
+            .height(z);
+        assert!(changed(&c, id, &expected, cyan(78)));
+    }
+    assert_eq!(changes(&c), 2);
+    assert_eq!(removals(&c), 0);
     no_live_changes(&c);
 }
 
@@ -253,13 +279,9 @@ fn native_preview_uses_lowest_floor_saved_rotation_and_state_even_under_a_stack(
     c.when(|| Room.floor_height((3, 4)), Some(2.0));
     c.when(|| Room.floor_height((4, 4)), Some(3.0));
     c.when(|| Room.height((4, 4)), Some(6.0));
-    given_lamp(&mut c, 401, (4, 4), Direction::East, 3, Some(3.25));
-    given_lamp(&mut c, 402, (4, 4), Direction::West, 1, Some(5.5));
-    given_lamp(&mut c, 403, (4, 4), Direction::West, 1, None);
-    given_lamp(&mut c, 404, (4, 4), Direction::East, 3, None);
+    let g401 = given_lamp(&mut c, 401, (4, 4), Direction::East, 3, 3.25);
+    let g402 = given_lamp(&mut c, 402, (4, 4), Direction::West, 1, 5.5);
     load(&mut c);
-    assert!(painted(&c, 401, cyan(78)));
-    assert!(painted(&c, 402, cyan(78)));
     assert!(
         !c.drawn()
             .iter()
@@ -284,7 +306,7 @@ fn native_preview_uses_lowest_floor_saved_rotation_and_state_even_under_a_stack(
     assert_eq!(offsets(&mut c), [5, -31]);
     assert!(c.click_tile((3, 4)).is_cancelled());
     c.wait(Duration::from_secs(1));
-    assert_eq!(paint_count(&c), 2);
+    assert_eq!(changes(&c), 0);
     assert!(
         !c.done()
             .iter()
@@ -292,17 +314,29 @@ fn native_preview_uses_lowest_floor_saved_rotation_and_state_even_under_a_stack(
     );
     c.open(RoomPresets::PANEL).toggle("Flat preview");
     c.wait(Duration::from_millis(400));
-    assert!(c.did(|| Scenery.remove_ghosts()));
-    assert!(painted(&c, 403, cyan(78)));
-    assert!(painted(&c, 404, cyan(78)));
+    assert_eq!(removals(&c), 0);
+    let lamp = Ghost::new("lamp", (4, 4));
+    assert!(changed(
+        &c,
+        401,
+        &lamp.clone().direction(Direction::East).state(3),
+        cyan(78)
+    ));
+    assert!(changed(
+        &c,
+        402,
+        &lamp.direction(Direction::West).state(1),
+        cyan(78)
+    ));
     assert!(!c.draws("3.25"));
     c.forget();
     c.open(RoomPresets::PANEL).toggle("Flat preview");
     c.wait(Duration::from_millis(400));
-    assert!(painted(&c, 402, cyan(78)));
+    assert!(changed(&c, 401, &g401, cyan(78)));
+    assert!(changed(&c, 402, &g402, cyan(78)));
     c.forget();
     c.press(Key::Escape);
-    assert!(c.did(|| Scenery.remove_ghosts()));
+    assert_eq!(removals(&c), 2);
 }
 
 #[test]
@@ -316,11 +350,9 @@ fn close_layers_keep_their_saved_height_and_share_one_label() {
     );
     c.when(|| Pointer.tile(), Some((1, 1).into()));
     c.when(|| Room.height((1, 1)), Some(0.0));
-    given_lamp(&mut c, 301, (1, 1), Direction::North, 0, Some(0.0));
-    given_lamp(&mut c, 302, (1, 1), Direction::North, 0, Some(0.1));
+    given_lamp(&mut c, 301, (1, 1), Direction::North, 0, 0.0);
+    given_lamp(&mut c, 302, (1, 1), Direction::North, 0, 0.1);
     load(&mut c);
-    assert!(painted(&c, 301, cyan(78)));
-    assert!(painted(&c, 302, cyan(78)));
     c.open(RoomPresets::PANEL).toggle("Show heights");
     let at = Anchor::Tile((1, 1).into());
     assert_eq!(
@@ -332,8 +364,10 @@ fn close_layers_keep_their_saved_height_and_share_one_label() {
     );
     c.forget();
     c.command(":heighttest");
-    assert!(!c.did(|| Scenery.remove_ghosts()));
-    assert_eq!(paint_count(&c), 0);
+    assert_eq!(removals(&c), 0);
+    c.press(Key::Escape);
+    assert!(c.did(|| GhostId(301).remove()) && c.did(|| GhostId(302).remove()));
+    assert_eq!(changes(&c), 0);
 }
 
 #[test]
@@ -350,20 +384,19 @@ fn ghost_cutoff_is_strict_and_counts_stacked_items_not_unique_tiles() {
         let mut c = room(json!({"furni":rows}), &vec!["lamp"; count]);
         c.when(|| Pointer.tile(), Some((3, 4).into()));
         c.when(|| Room.height((4, 4)), Some(0.0));
-        given_lamp(&mut c, 701, (4, 4), Direction::East, 3, Some(0.0));
         load(&mut c);
         assert_eq!(c.open(RoomPresets::PANEL).shows("Show ghosts"), count < 200);
         c.wait(Duration::from_secs(2));
-        let drawn = paint_count(&c);
+        c.command(":ghoststyle 40 plain");
+        let drawn = changes(&c);
         assert_eq!(drawn, expected, "rendered count for {count} items");
         assert!(c.draws("Start (3, 4)"));
-        assert_eq!(painted(&c, 701, cyan(78)), count < 200);
         assert!(c.click_tile((3, 4)).is_cancelled());
         c.wait(Duration::from_secs(1));
-        assert_eq!(paint_count(&c), expected);
+        assert_eq!(changes(&c), expected);
         c.press(Key::Escape);
         assert!(!c.draws("Start"));
-        assert_eq!(c.did(|| Scenery.remove_ghosts()), count < 200);
+        assert_eq!(removals(&c), expected);
         assert!(!c.done().iter().any(|v| v.contains("place_at")));
     }
 }
@@ -371,14 +404,13 @@ fn ghost_cutoff_is_strict_and_counts_stacked_items_not_unique_tiles() {
 #[test]
 fn typed_coordinates_preview_and_editing_clears_the_old_destination() {
     let mut c = room(lamp(), &["lamp"]);
-    given_lamp(&mut c, 801, (5, 2), Direction::North, 0, Some(0.0));
+    given_lamp(&mut c, 801, (5, 2), Direction::North, 0, 0.0);
     load(&mut c);
     c.open(RoomPresets::PANEL)
         .write("X", "5")
         .write("Y", "2")
         .click("Preview here");
     c.wait(Duration::from_secs(1));
-    assert!(painted(&c, 801, cyan(78)));
     assert!(c.draws("Start (5, 2)"));
     let ready = c.open(RoomPresets::PANEL).story();
     assert!(ready.contains("Start import"), "{ready}");
@@ -390,7 +422,8 @@ fn typed_coordinates_preview_and_editing_clears_the_old_destination() {
         error.contains("whole numbers") && !error.contains("Start import"),
         "{error}"
     );
-    assert!(c.did(|| Scenery.remove_ghosts()));
+    assert!(c.did(|| GhostId(801).remove()));
+    given_lamp(&mut c, 804, (0, 0), Direction::North, 0, 0.0);
     c.open(RoomPresets::PANEL)
         .write("X", "0")
         .write("Y", "0")
@@ -402,7 +435,7 @@ fn typed_coordinates_preview_and_editing_clears_the_old_destination() {
     assert!(!c.did(|| Inventory.place_at(-1, (0, 0))));
     c.forget();
     c.say_yes();
-    assert!(c.did(|| Scenery.remove_ghosts()));
+    assert!(c.did(|| GhostId(804).remove()));
     c.when(|| Room.height((0, 0)), Some(0.0));
     c.wait(Duration::from_millis(400));
     assert!(c.did(|| Inventory.place_at(-1, (0, 0))));
@@ -419,21 +452,21 @@ fn command_accepts_filename_or_picker_and_can_move_an_open_preview() {
     c.command(":importpreset saved.json 3 4");
     c.wait(Duration::from_secs(4));
     assert!(c.draws("Start (3, 4)"));
-    given_lamp(&mut c, 802, (7, 2), Direction::North, 0, Some(0.0));
+    given_lamp(&mut c, 802, (7, 2), Direction::North, 0, 0.0);
     c.command(":importpreset (7, 2)");
     c.wait(Duration::from_secs(1));
     assert!(c.draws("Start (7, 2)"));
-    assert!(painted(&c, 802, cyan(78)));
     c.forget();
     c.open(RoomPresets::PANEL).click("Back to presets");
-    assert!(c.did(|| Scenery.remove_ghosts()));
+    assert!(c.did(|| GhostId(802).remove()));
+    given_lamp(&mut c, 805, (2, 3), Direction::North, 0, 0.0);
     c.command(":importpreset 2 3");
     c.open(RoomPresets::PANEL).click("Paste JSON");
     c.wait(Duration::from_secs(3));
     assert!(c.draws("Start (2, 3)"));
     c.forget();
     c.wait(Duration::from_secs(121));
-    assert!(c.did(|| Scenery.remove_ghosts()));
+    assert!(c.did(|| GhostId(805).remove()));
     assert!(!c.draws("Start"));
     assert!(!c.done().iter().any(|call| call.contains("place_at")));
 }
@@ -442,25 +475,24 @@ fn command_accepts_filename_or_picker_and_can_move_an_open_preview() {
 fn ghost_preview_clears_on_invalid_hover_refresh_and_room_exit() {
     let mut c = room(lamp(), &["lamp"]);
     c.when(|| Pointer.tile(), Some((1, 1).into()));
-    given_lamp(&mut c, 803, (1, 1), Direction::North, 0, Some(0.0));
+    given_lamp(&mut c, 803, (1, 1), Direction::North, 0, 0.0);
     load(&mut c);
-    assert!(painted(&c, 803, cyan(78)));
     c.forget();
     c.when(|| Pointer.tile(), Some((2, 2).into()));
     c.when(|| Room.floor_height((2, 2)), None);
     c.wait(Duration::from_secs(1));
-    assert!(c.did(|| Scenery.remove_ghosts()));
-    assert_eq!(paint_count(&c), 0);
+    assert!(c.did(|| GhostId(803).remove()));
+    assert_eq!(changes(&c), 0);
     c.when(|| Pointer.tile(), Some((1, 1).into()));
     c.wait(Duration::from_secs(1));
     c.forget();
     c.open(RoomPresets::PANEL)
         .pick("Furniture source", "Prefer inventory");
-    assert!(c.did(|| Scenery.remove_ghosts()));
+    assert!(c.did(|| GhostId(803).remove()));
     c.wait(Duration::from_secs(2));
     c.forget();
     c.happens(RoomLeft { id: 1 });
-    assert!(c.did(|| Scenery.remove_ghosts()));
+    assert!(c.did(|| GhostId(803).remove()));
 }
 
 #[test]
@@ -590,17 +622,16 @@ fn club_outage_falls_back_to_inventory_only_when_permitted() {
 
 #[test]
 fn snapshot_offsets_can_extend_beyond_the_preset_but_must_land_in_the_room() {
-    let mut c = room(
-        json!({
-            "furni":[
-                {"id":1,"className":"lamp","location":{"x":0,"y":0}},
-                {"id":2,"className":"wf_act_match_to_sshot","location":{"x":1,"y":0}}
-            ],
-            "wired":{"effects":[{"wiredId":2,"items":[1]}]},
-            "bindings":[{"wiredId":2,"furniId":1,"location":{"x":-2,"y":0}}]
-        }),
-        &["lamp", "wf_act_match_to_sshot"],
-    );
+    let fixture = json!({
+        "furni":[
+            {"id":1,"className":"lamp","location":{"x":0,"y":0}},
+            {"id":2,"className":"wf_act_match_to_sshot","location":{"x":1,"y":0}}
+        ],
+        "wired":{"effects":[{"wiredId":2,"items":[1]}]},
+        "bindings":[{"wiredId":2,"furniId":1,"location":{"x":-2,"y":0}}]
+    });
+    let mut c = room(fixture.clone(), &["lamp", "wf_act_match_to_sshot"]);
+    mock_preview(&mut c, &fixture, (2, 2), 0.0);
     load(&mut c);
     assert!(c.click_tile((1, 2)).is_cancelled());
     c.wait(Duration::from_secs(1));
@@ -628,6 +659,7 @@ fn all_six_stack_tile_sizes_use_the_corresponding_item() {
 #[test]
 fn spare_uses_a_separate_inventory_id_and_is_returned() {
     let mut c = room(lamp(), &["lamp", "tile_stackmagic2"]);
+    mock_preview(&mut c, &lamp(), (5, 5), 0.0);
     c.open(RoomPresets::PANEL)
         .click("Settings")
         .pick("Stacking", "Drop a spare")
@@ -675,7 +707,104 @@ fn shortages_and_empty_files_do_not_place_items() {
 }
 
 #[test]
-fn rejected_variable_save_never_advances_to_the_effect() {
+fn skip_only_advances_one_save_and_automatic_skip_keeps_processing() {
+    let code = "wf_act_toggle_state";
+    let mut c = room(
+        json!({
+            "furni":(1..=4).map(|id| json!({"id":id,"className":code,"location":{"x":id-1,"y":0}})).collect::<Vec<_>>(),
+            "wired":{"effects":(1..=4).map(|id| json!({"wiredId":id})).collect::<Vec<_>>()}
+        }),
+        &[code; 4],
+    );
+    let tick = Duration::from_secs(1);
+    for x in 3..7 {
+        c.when(|| Room.height((x, 4)), Some(0.0));
+    }
+    load(&mut c);
+    c.click_tile((3, 4));
+    c.wait(tick);
+    c.open(RoomPresets::PANEL).click("Start import");
+    c.say_yes();
+    for i in 0..4 {
+        c.wait(tick);
+        assert!(c.did(|| Inventory.place_at(-4 + i, (3 + i, 4))));
+        placed(&mut c, owned(-4 + i, code), 8701 + i, (3 + i, 4));
+    }
+    c.wait(tick);
+    for i in 0..3 {
+        let mut reject = PacketIn::new(Incoming::WiredValidationError, vec![]);
+        reject.write(("invalid_furni_source_count", 0_i32));
+        c.happens(reject);
+        c.wait(tick);
+        if i < 2 {
+            let story = c.open(RoomPresets::PANEL).story();
+            assert!(
+                story.contains("invalid_furni_source_count")
+                    && story.contains(&(8701 + i).to_string()),
+                "{story}"
+            );
+            if i == 0 {
+                c.open(RoomPresets::PANEL).click("Skip");
+            } else {
+                c.open(RoomPresets::PANEL).toggle("Always skip errors");
+            }
+            c.wait(tick);
+        }
+    }
+    c.happens(PacketIn::new(Incoming::WiredSaveSuccess, vec![]));
+    c.wait(tick);
+    let story = c.open(RoomPresets::PANEL).story();
+    assert!(
+        story.contains("4 placed")
+            && story.contains("1 WIRED saved")
+            && story.contains("3 skipped"),
+        "{story}"
+    );
+    for name in ["place_at", "UpdateAction"] {
+        assert_eq!(c.done().iter().filter(|v| v.contains(name)).count(), 4);
+    }
+}
+
+#[test]
+fn skipped_drop_does_not_bind_a_late_id_to_another_copy_or_a_wired_selection() {
+    let code = "wf_act_toggle_state";
+    let mut c = room(
+        json!({
+            "furni":[
+                {"id":1,"className":"lamp","location":{"x":0,"y":0}},
+                {"id":2,"className":"lamp","location":{"x":0,"y":0}},
+                {"id":3,"className":code,"location":{"x":1,"y":0}}
+            ],
+            "wired":{"effects":[{"wiredId":3,"items":[1]}]}
+        }),
+        &["lamp", "lamp", code],
+    );
+    let tick = Duration::from_secs(1);
+    c.when(|| Room.height((3, 4)), Some(0.0));
+    c.when(|| Room.height((4, 4)), Some(0.0));
+    load(&mut c);
+    c.click_tile((3, 4));
+    c.wait(tick);
+    c.open(RoomPresets::PANEL).click("Start import");
+    c.say_yes();
+    c.wait(Duration::from_secs(20));
+    assert!(c.did(|| Inventory.place_at(-2, (3, 4))));
+    c.open(RoomPresets::PANEL).toggle("Always skip errors");
+    c.wait(tick);
+    assert!(!c.did(|| Inventory.place_at(-1, (3, 4))));
+    assert!(c.did(|| Inventory.place_at(-3, (4, 4))));
+    placed(&mut c, owned(-2, "lamp"), 8410, (3, 4));
+    placed(&mut c, owned(-3, code), 8411, (4, 4));
+    c.wait(tick);
+    let story = c.open(RoomPresets::PANEL).story();
+    assert!(
+        story.contains("1 placed") && story.contains("3 skipped"),
+        "{story}"
+    );
+    assert!(!c.done().iter().any(|v| v.contains("UpdateAction")));
+}
+
+fn rejected_variable_save() -> Client<RoomPresets> {
     let var = "wf_var_user";
     let fx = "wf_act_change_var_val";
     let mut c = room(
@@ -706,6 +835,12 @@ fn rejected_variable_save_never_advances_to_the_effect() {
         "{story}"
     );
     assert!(!c.did(|| Inventory.place_at(-1, (4, 4))));
+    c
+}
+
+#[test]
+fn rejected_variable_save_never_advances_to_the_effect() {
+    let mut c = rejected_variable_save();
     c.open(RoomPresets::PANEL).click("Retry");
     c.wait(Duration::from_secs(1));
     assert_eq!(
@@ -724,4 +859,34 @@ fn rejected_variable_save_never_advances_to_the_effect() {
     );
     c.happens(RoomLeft { id: 1 });
     assert!(c.plugin().importing.is_none());
+}
+
+#[test]
+fn skipped_variable_cannot_retarget_an_effect_to_an_existing_same_name_variable() {
+    let mut c = rejected_variable_save();
+    let tick = Duration::from_secs(1);
+    c.open(RoomPresets::PANEL).toggle("Always skip errors");
+    c.wait(tick);
+    assert!(c.did(|| Outgoing::WiredGetAllVariablesDiffs.send(0i32)));
+    let mut diff = PacketIn::new(Incoming::WiredAllVariablesDiffs, vec![]);
+    diff.write((
+        (33_i32, true, 0_i32, 1_i32),
+        (42_i32, "777", 0_i32, "points"),
+    ));
+    diff.body.extend_from_slice(&[0_u8; 18]);
+    assert_eq!(
+        decode::variable_map(&diff.body).unwrap().variables["points"],
+        "777"
+    );
+    c.happens(diff);
+    c.wait(tick);
+    assert!(c.did(|| Inventory.place_at(-1, (4, 4))));
+    placed(&mut c, owned(-1, "wf_act_change_var_val"), 71331, (4, 4));
+    c.wait(tick);
+    let story = c.open(RoomPresets::PANEL).story();
+    assert!(
+        story.contains("2 placed") && story.contains("3 skipped"),
+        "{story}"
+    );
+    assert!(!c.done().iter().any(|v| v.contains("UpdateAction")));
 }

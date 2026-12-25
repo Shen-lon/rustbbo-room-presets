@@ -95,46 +95,54 @@ impl Style {
     }
 }
 
-/// Keep individual handles so a style change never moves a ghost or restarts
-/// its animation. Only the ghosts created by this preview receive the paint.
+/// Rustbbo replaces the whole ghost on change. Keep an unpainted definition
+/// so switching to plain or visible also removes the old outline or hide flag.
+#[derive(Default)]
 pub struct Handles {
-    ghosts: Vec<Ghost>,
-    applied: Option<Style>,
+    ghosts: Vec<(GhostId, Ghost)>,
+    applied: Style,
 }
 
 impl Handles {
-    pub fn new(ghosts: Vec<Ghost>, style: Style) -> Self {
-        let mut handles = Self {
-            ghosts,
-            applied: None,
-        };
-        handles.repaint(style);
-        handles
+    pub fn visible(&self) -> bool {
+        self.applied.paint().is_some()
     }
 
-    pub fn visible(&self) -> bool {
-        self.applied.and_then(Style::paint).is_some()
+    pub fn update(&mut self, ghosts: Vec<Ghost>, style: Style) {
+        let paint = style.paint().unwrap_or_else(|| Paint::new().hide());
+        while self.ghosts.len() > ghosts.len() {
+            if let Some((id, _)) = self.ghosts.pop() {
+                id.remove();
+            }
+        }
+        for (i, ghost) in ghosts.into_iter().enumerate() {
+            if let Some((id, previous)) = self.ghosts.get_mut(i) {
+                if *previous != ghost || self.applied != style {
+                    id.change(&ghost.clone().paint(paint));
+                    *previous = ghost;
+                }
+            } else {
+                let id = ghost.clone().paint(paint).show();
+                self.ghosts.push((id, ghost));
+            }
+        }
+        self.applied = style;
     }
 
     pub fn repaint(&mut self, style: Style) {
-        if self.applied == Some(style) {
+        if self.applied == style {
             return;
         }
-        let clear_outline = self.applied.is_some_and(|old| old.cyan && !style.cyan);
-        let reveal = self.applied.is_some() && !self.visible();
-        let paint = match style.paint() {
-            Some(p) if reveal => p.show(),
-            Some(p) => p,
-            None => Paint::new().hide(),
-        };
-        for ghost in &self.ghosts {
-            // Paint merges with the previous values. Omitting outline alone
-            // would leave the cyan line behind when the switch is turned off.
-            if clear_outline {
-                ghost.clean();
-            }
-            ghost.paint(&paint);
+        let paint = style.paint().unwrap_or_else(|| Paint::new().hide());
+        for (id, ghost) in &self.ghosts {
+            id.change(&ghost.clone().paint(paint));
         }
-        self.applied = Some(style);
+        self.applied = style;
+    }
+
+    pub fn remove(self) {
+        for (id, _) in self.ghosts {
+            id.remove();
+        }
     }
 }

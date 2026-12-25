@@ -567,6 +567,22 @@ impl Placement {
         self.sent
     }
 
+    // A best-effort return may still be in flight after an error.
+    // Never start the next item while its helper is away from home.
+    pub fn helper_ready(&self) -> bool {
+        self.helper.as_ref().is_none_or(|h| {
+            h.current().is_ok_and(|f| {
+                f.tile == Some(h.home)
+                    && f.direction == h.direction
+                    && at_height(f.height, h.height)
+            })
+        })
+    }
+
+    pub fn destination(&self) -> (Tile, String) {
+        (self.tile, self.class.clone())
+    }
+
     fn matches(&self, f: &Furni) -> bool {
         let attributed = match &self.source {
             Source::Club(_) => club_id(f.id.number),

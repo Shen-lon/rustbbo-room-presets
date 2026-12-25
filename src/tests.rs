@@ -223,6 +223,52 @@ fn timeout_pauses_without_saving_and_can_retry_same_box() {
 }
 
 #[test]
+fn export_can_skip_one_or_all_unreadable_wired_settings_and_keep_the_boxes() {
+    for automatic in [false, true] {
+        let mut c = builder(vec![
+            item(601, "wf_xtra_or_eval", 6),
+            item(602, "wf_xtra_or_eval", 7),
+            item(202, "lamp", 8),
+        ]);
+        c.command(":exportall");
+        c.wait(Duration::from_secs(1));
+        c.happens(variables(true));
+        c.wait(Duration::from_secs(14));
+        assert!(c.plugin().latest.is_empty());
+        let first = c.plugin().job.as_ref().unwrap().layout.next().unwrap().live;
+        if automatic {
+            c.open(RoomPresets::PANEL).toggle("Always skip errors");
+        } else {
+            c.open(RoomPresets::PANEL).click("Skip");
+        }
+        c.wait(Duration::from_secs(1));
+        assert!(!c.happens(addon(first)).is_cancelled());
+        let second = c.plugin().job.as_ref().unwrap().layout.next().unwrap().live;
+        assert_ne!(first, second);
+        if automatic {
+            c.wait(Duration::from_secs(14));
+        } else {
+            assert!(c.happens(addon(second)).is_cancelled());
+            c.wait(Duration::from_secs(1));
+        }
+        let result: serde_json::Value = serde_json::from_slice(&c.plugin().latest).unwrap();
+        assert_eq!(result["furni"].as_array().unwrap().len(), 3);
+        assert_eq!(
+            result["wired"]["addons"].as_array().unwrap().len(),
+            usize::from(!automatic)
+        );
+        assert!(c.plugin().status.contains(if automatic {
+            "2 WIRED configurations skipped"
+        } else {
+            "1 WIRED configuration skipped"
+        }));
+        c.command(":exportall");
+        c.wait(Duration::from_secs(1));
+        assert!(!c.plugin().job.as_ref().unwrap().always_skip);
+    }
+}
+
+#[test]
 fn window_and_commands_work_in_sdk_and_leave_room_cancels() {
     let mut c = Client::with(RoomPresets::default());
     c.when(|| Wired.can_edit(), true);

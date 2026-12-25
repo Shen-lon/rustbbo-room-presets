@@ -406,8 +406,47 @@ fn rejected_or_cancelled_save_never_releases_the_parked_stack() {
 }
 
 #[test]
+fn skipping_a_failed_save_finishes_with_triggers_still_parked() {
+    for automatic in [false, true] {
+        let (mut c, _) = awaiting_last_save();
+        if automatic {
+            c.open(RoomPresets::PANEL).toggle("Always skip errors");
+        }
+        let mut error = PacketIn::new(Incoming::WiredValidationError, vec![]);
+        error.write(("invalid_furni_source_count", 0_i32));
+        c.happens(error);
+        c.wait(TICK);
+        if !automatic {
+            let panel = c.open(RoomPresets::PANEL).story();
+            assert!(
+                panel.contains("8301") && panel.contains("Skip") && panel.contains("Retry"),
+                "{panel}"
+            );
+            c.open(RoomPresets::PANEL).click("Skip");
+        }
+        success(&mut c);
+        let panel = c.open(RoomPresets::PANEL).story();
+        assert!(
+            panel.contains("1 skipped")
+                && panel.contains("2 parked")
+                && panel.contains("1 WIRED saved"),
+            "{panel}"
+        );
+        assert_eq!(moves(&c), 0);
+        assert_eq!(
+            c.done()
+                .iter()
+                .filter(|s| s.contains("UpdateTrigger"))
+                .count(),
+            1
+        );
+    }
+}
+
+#[test]
 fn foreign_item_on_trigger_tile_pauses_release_without_repeating_the_saves() {
     let (mut c, mut parked) = awaiting_last_save();
+    c.open(RoomPresets::PANEL).toggle("Always skip errors");
     let extra = Furni {
         id: 5566.into(),
         tile: Some(PARK.into()),
@@ -424,6 +463,7 @@ fn foreign_item_on_trigger_tile_pauses_release_without_repeating_the_saves() {
     assert_eq!(moves(&c), 0);
     let panel = c.open(RoomPresets::PANEL).story();
     assert!(panel.contains("Retry"), "{panel}");
+    assert!(!panel.contains("button \"Skip\""), "{panel}");
     parked.pop();
     stack(&mut c, &parked);
     c.happens(FurniRemoved { furni: extra });

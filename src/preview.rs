@@ -4,7 +4,7 @@ use crate::{
     style::{Handles, Style},
     supply::Cart,
 };
-use plugins::{api::Scenery, prelude::*};
+use plugins::prelude::*;
 
 // Keep the full overlay at the limit. Never show just part of a preset.
 const GHOST_LIMIT: usize = 200;
@@ -30,7 +30,7 @@ struct Shown {
     origin: Tile,
     floor: f32,
     flat: bool,
-    handles: Option<Handles>,
+    handles: Handles,
 }
 
 struct FloorScan {
@@ -64,20 +64,20 @@ pub fn floor_at(cart: &Cart, origin: Tile, index: i32) -> Result<Option<f32>, St
 
 impl Ghosts {
     pub fn repaint(&mut self, style: Style) {
-        if let Some(handles) = self.shown.as_mut().and_then(|s| s.handles.as_mut()) {
-            handles.repaint(style);
+        if let Some(shown) = &mut self.shown {
+            shown.handles.repaint(style);
         }
     }
 
-    pub fn unavailable(&self) -> bool {
-        self.shown.as_ref().is_some_and(|s| s.handles.is_none())
+    fn remove_shown(&mut self) {
+        if let Some(shown) = self.shown.take() {
+            shown.handles.remove();
+        }
     }
 
     pub fn clear(&mut self) {
         self.scan = None;
-        if self.shown.take().is_some() {
-            Scenery.remove_ghosts();
-        }
+        self.remove_shown();
     }
 
     pub fn show(
@@ -100,11 +100,12 @@ impl Ghosts {
             self.repaint(style);
             return;
         }
-        if self.shown.is_some() || self.scan.as_ref().is_some_and(|s| s.origin != origin) {
-            self.clear();
+        if self.scan.as_ref().is_some_and(|s| s.origin != origin) {
+            self.scan = None;
         }
         if style.paint().is_none() {
             // No need to create hidden furniture at a new destination.
+            self.clear();
             return;
         }
         let base = if let Some(base) = floor {
@@ -122,13 +123,14 @@ impl Ghosts {
                     Ok(Some(h)) => scan.lowest = scan.lowest.min(h),
                     Ok(None) => (),
                     Err(_) => {
-                        self.scan = None;
+                        self.clear();
                         return;
                     }
                 }
                 scan.checked += 1;
             }
             if scan.checked < size || !scan.lowest.is_finite() {
+                self.remove_shown();
                 return;
             }
             scan.lowest
@@ -142,30 +144,21 @@ impl Ghosts {
             };
             let direction = Direction::ALL[item.rotation as usize];
             // The SDK resolves the code to its native class, art and animation.
-            let class = FurniClass {
-                code: item.class_name.clone(),
-                ..Default::default()
-            };
-            let height = (!flat).then_some(base + item.location.z);
-            let Some(ghost) = class.show_ghost((tile, height), direction, item.preview_state())
-            else {
-                // Fall back to the full outline instead of a partial layout.
-                Scenery.remove_ghosts();
-                self.shown = Some(Shown {
-                    origin,
-                    floor: base,
-                    flat,
-                    handles: None,
-                });
-                return;
-            };
+            let mut ghost = Ghost::new(&item.class_name, tile)
+                .direction(direction)
+                .state(item.preview_state());
+            if !flat {
+                ghost = ghost.height(base + item.location.z);
+            }
             ghosts.push(ghost);
         }
+        let mut handles = self.shown.take().map(|old| old.handles).unwrap_or_default();
+        handles.update(ghosts, style);
         self.shown = Some(Shown {
             origin,
             floor: base,
             flat,
-            handles: Some(Handles::new(ghosts, style)),
+            handles,
         });
     }
 
@@ -175,7 +168,7 @@ impl Ghosts {
 
     pub fn base(&self, origin: Tile) -> Option<f32> {
         let s = self.shown.as_ref()?;
-        (s.origin == origin && !s.flat && s.handles.as_ref()?.visible()).then_some(s.floor)
+        (s.origin == origin && !s.flat && s.handles.visible()).then_some(s.floor)
     }
 }
 

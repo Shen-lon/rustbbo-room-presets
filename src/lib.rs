@@ -3,6 +3,7 @@ mod bindings;
 mod club;
 mod decode;
 mod details;
+mod errors;
 mod export;
 mod import;
 #[cfg(test)]
@@ -73,10 +74,10 @@ struct RoomPresets {
 
 impl RoomPresets {
     fn clear_height_test(&mut self) -> bool {
-        if self.height_test.take().is_none() {
+        let Some(handles) = self.height_test.take() else {
             return false;
-        }
-        Scenery.remove_ghosts();
+        };
+        handles.remove();
         true
     }
 
@@ -225,7 +226,7 @@ impl RoomPresets {
     }
 
     fn save(&mut self, job: Export, bytes: Vec<u8>) -> Result<(), String> {
-        let layout = job.layout;
+        let layout = &job.layout;
         let file = export::file_name(&self.label, job.room, &Storage.names())?;
         // The SDK's single-message limit also includes the filename and call
         // envelope. Keep a copy so a full storage folder doesn't lose the work.
@@ -242,8 +243,12 @@ impl RoomPresets {
             "Saved {} • {} floor items, {} WIREDs.",
             self.last,
             layout.floor_count(),
-            layout.completed
+            layout.completed - job.skipped
         );
+        if job.skipped > 0 {
+            msg.push(' ');
+            msg.push_str(&job.skip_summary());
+        }
         if layout.walls > 0 {
             msg.push_str(&format!(" Skipped {} wall items.", layout.walls))
         }
@@ -449,6 +454,7 @@ impl RoomPresets {
                 && f.tile.is_some()
                 && f.height.is_finite()
                 && !f.class.code.is_empty()
+                && f.class.code.len() <= 500
         };
         let Some(f) = Furniture
             .under_pointer()
@@ -463,21 +469,14 @@ impl RoomPresets {
             "Preview above {} at ({}, {}). Style it in :presets or press Esc to clear.",
             f.class.code, tile.x, tile.y
         );
-        let mut ghosts = Vec::with_capacity(3);
-        for i in 1..=3 {
-            let z = f.height + i as f32 * 1.5;
-            let Some(ghost) = f
-                .class
-                .show_ghost((tile.x, tile.y, z), f.direction, f.state)
-            else {
-                Scenery.remove_ghosts();
-                self.notice("Could not preview this item. Try a different floor item.");
-                return;
-            };
-            ghosts.push(ghost);
-        }
+        let template = f.class.ghost(tile).direction(f.direction).state(f.state);
+        let ghosts = (1..=3)
+            .map(|i| template.clone().height(f.height + i as f32 * 1.5))
+            .collect();
         self.ghost_style.show();
-        self.height_test = Some(style::Handles::new(ghosts, self.ghost_style));
+        let mut handles = style::Handles::default();
+        handles.update(ghosts, self.ghost_style);
+        self.height_test = Some(handles);
         self.notice(status);
     }
 
@@ -506,7 +505,7 @@ impl RoomPresets {
     }
 
     /// Import or export a preset and choose furniture and stack tile settings.
-    #[window("Room Presets Ghost Test", width = 350)]
+    #[window("Room Presets", width = 350)]
     #[command("presets")]
     fn panel(&mut self, ui: &mut Ui) {
         if self.changing_settings {
@@ -556,13 +555,31 @@ impl RoomPresets {
                 format!("{done} / {total} WIREDs"),
                 done as f32 / total.max(1) as f32,
             );
-            if let Some(error) = &job.paused {
-                ui.text(error);
-                if ui.button("Retry").clicked() {
-                    job.retry()
-                }
-            } else {
+            if job.paused.is_none() {
                 ui.text(job.status());
+            }
+            if job.skipped > 0 {
+                ui.text(job.skip_summary()).small();
+            }
+            let can_skip = job.can_skip();
+            if can_skip {
+                ui.text("Skip keeps the box in the JSON without its settings.")
+                    .small();
+            }
+            match errors::controls(
+                ui,
+                job.paused.as_deref(),
+                &mut job.always_skip,
+                true,
+                can_skip,
+            ) {
+                errors::Action::Retry => job.retry(),
+                errors::Action::Skip => {
+                    if let Some(reason) = job.skip() {
+                        Chat.notice(format!("Export skipped • {reason}"));
+                    }
+                }
+                errors::Action::Wait => {}
             }
             if ui.button("Cancel export").clicked() {
                 self.stop("Export cancelled.")
@@ -736,8 +753,15 @@ impl RoomPresets {
                 }
             }
             Err(error) => {
-                job.paused = Some(error.clone());
-                self.notice(format!("Paused. {error} Open :presets to retry."));
+                job.paused = Some(error);
+                if job.always_skip
+                    && let Some(reason) = job.skip()
+                {
+                    Chat.notice(format!("Export skipped • {reason}"));
+                } else if let Some(reason) = &job.paused {
+                    let message = format!("Paused. {reason} Open :presets for options.");
+                    self.notice(message);
+                }
             }
         }
     }

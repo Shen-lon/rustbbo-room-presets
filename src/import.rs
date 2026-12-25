@@ -2,6 +2,7 @@
 use crate::{
     area::Area,
     club::Club,
+    errors,
     placement::{self, Placement},
     plan,
     preset::Preset,
@@ -686,6 +687,8 @@ impl Import {
         let summary = self.run.as_ref().map_or_else(String::new, |r| r.summary());
         let action = if stop {
             "Import stopped"
+        } else if self.run.as_ref().is_some_and(|run| run.skipped > 0) {
+            "Import finished with skips"
         } else {
             "Import finished"
         };
@@ -736,7 +739,10 @@ impl Import {
                 }
                 Stage::Run => {
                     if let Some(run) = &mut self.run {
-                        run.paused = Some(why.clone())
+                        run.paused = Some(why.clone());
+                        if run.always_skip && run.skip(&self.preset, &self.recipe) {
+                            return;
+                        }
                     }
                     Chat.notice(format!("Import paused • {why}"));
                 }
@@ -807,10 +813,7 @@ impl Import {
                     ui.toggle("Show heights", &mut self.show_heights);
                 });
             });
-            if self.ghosts.unavailable() {
-                ui.text("Furniture preview unavailable. The outline shows the full area.")
-                    .small();
-            } else if self.flat_ghosts {
+            if self.flat_ghosts {
                 ui.text("Flat preview uses the current stack height.")
                     .small();
             }
@@ -1100,10 +1103,26 @@ impl Import {
                 let run = self.run.as_mut().unwrap();
                 ui.progress(run.summary(), run.progress(&self.recipe));
                 ui.text(run.status(&self.recipe, &self.preset));
-                if let Some(error) = run.paused.as_ref() {
-                    ui.text(error);
-                    if !run.lost_item && ui.button("Retry").clicked() {
-                        run.retry()
+                if !run.stopping || run.paused.is_some() {
+                    let can_skip = run.can_skip();
+                    if self.recipe.trigger_count > 0
+                        && (can_skip || run.always_skip || run.skipped > 0)
+                    {
+                        ui.text("Skipping a step leaves triggers parked for review.")
+                            .small();
+                    }
+                    match errors::controls(
+                        ui,
+                        run.paused.as_deref(),
+                        &mut run.always_skip,
+                        !run.lost_item,
+                        can_skip,
+                    ) {
+                        errors::Action::Retry => run.retry(),
+                        errors::Action::Skip => {
+                            run.skip(&self.preset, &self.recipe);
+                        }
+                        errors::Action::Wait => {}
                     }
                 }
                 if ui

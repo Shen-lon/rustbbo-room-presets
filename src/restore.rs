@@ -201,10 +201,18 @@ impl Recipe {
         Ok(())
     }
 
-    fn resolve(&self, p: &Preset, current: &Variables) -> Result<Variables, String> {
-        let mut map = Variables::new();
+    fn resolve(
+        &self,
+        p: &Preset,
+        current: &Variables,
+        map: &mut Variables,
+        skipped: &BTreeSet<String>,
+    ) -> Result<(), String> {
+        map.clear();
         for (old, name) in &self.names {
-            if let Some(new) = current.get(name) {
+            if !skipped.contains(name)
+                && let Some(new) = current.get(name)
+            {
                 map.insert(old.clone(), new.clone());
             }
         }
@@ -215,7 +223,7 @@ impl Recipe {
                     continue;
                 }
                 for id in &row.variable_ids {
-                    if save::remap_variable(id, &map).is_err() {
+                    if save::remap_variable(id, map).is_err() {
                         let parent = id
                             .strip_prefix('s')
                             .and_then(|v| v.split_once('-'))
@@ -228,7 +236,7 @@ impl Recipe {
                 }
             }
         }
-        Ok(map)
+        Ok(())
     }
 }
 
@@ -332,6 +340,11 @@ pub(crate) struct Run {
     cursor: usize,
     pub saved: usize,
     pub paused: Option<String>,
+    pub always_skip: bool,
+    pub skipped: usize,
+    skippable: bool,
+    skipped_variables: BTreeSet<String>,
+    uncertain: BTreeSet<(Tile, String)>,
     pub lost_item: bool,
     /// On cancel let an active snapshot restore itself before discarding it.
     pub stopping: bool,
@@ -351,6 +364,11 @@ impl Run {
             cursor: 0,
             saved: 0,
             paused: None,
+            always_skip: false,
+            skipped: 0,
+            skippable: false,
+            skipped_variables: BTreeSet::new(),
+            uncertain: BTreeSet::new(),
             lost_item: false,
             stopping: false,
         }
@@ -407,6 +425,47 @@ impl Run {
         }
     }
 
+    pub fn can_skip(&self) -> bool {
+        self.paused.is_some()
+            && self.skippable
+            && !self.stopping
+            && !self.lost_item
+            && !matches!(&self.task, Task::Place(t) if !t.helper_ready())
+    }
+
+    pub fn skip(&mut self, p: &Preset, recipe: &Recipe) -> bool {
+        if !self.can_skip() {
+            return false;
+        }
+        let Some(&op) = recipe.steps.get(self.cursor) else {
+            return false;
+        };
+        if let Task::Place(t) = &self.task
+            && t.sent()
+            && t.live().is_none()
+        {
+            // A late drop has no request ID. Don't let it become another
+            // identical item's room ID at this location.
+            self.uncertain.insert(t.destination());
+        }
+        if let Op::Save(Kind::Variable, i) = op {
+            self.skipped_variables
+                .insert(p.wired.variables[i].config.clone());
+        }
+        let reason = self.paused.take().unwrap();
+        let label = self.status(recipe, p);
+        if reason.starts_with(&label) {
+            Chat.notice(format!("Import skipped • {reason}"));
+        } else {
+            Chat.notice(format!("Import skipped • {label} • {reason}"));
+        }
+        self.skippable = false;
+        self.skipped += 1;
+        self.cursor += 1;
+        self.task = Task::Idle;
+        true
+    }
+
     pub fn retry(&mut self) {
         if self.lost_item {
             return;
@@ -438,7 +497,11 @@ impl Run {
     }
 
     pub fn summary(&self) -> String {
-        let mut summary = format!("{} placed, {} WIREDs saved", self.live.len(), self.saved);
+        let label = if self.saved == 1 { "WIRED" } else { "WIREDs" };
+        let mut summary = format!("{} placed, {} {label} saved", self.live.len(), self.saved);
+        if self.skipped > 0 {
+            summary.push_str(&format!(", {} skipped", self.skipped));
+        }
         if let Some(stage) = &self.staging
             && stage.count() > 0
             && let Some(anchor) = stage.anchor()
@@ -492,11 +555,22 @@ impl Run {
         inventory: &[Supply],
     ) -> Result<bool, String> {
         if self.paused.is_some() {
+            // A helper returning home may make a paused placement safe to skip.
+            if self.always_skip {
+                self.skip(p, recipe);
+            }
             return Ok(false);
         }
+        // Only individual operations opt in. Safety checks, in-flight saves,
+        // snapshot recovery and trigger movement can never be skipped.
+        self.skippable = false;
         let Some(&op) = recipe.steps.get(self.cursor) else {
             return Ok(true);
         };
+        if self.skipped > 0 && matches!(op, Op::Release(_)) {
+            // An incomplete layout must never be activated.
+            return Ok(true);
+        }
         let now = Clock.open_for();
         let parking = self.staging.as_ref().and_then(Staging::anchor);
         if recipe.trigger_count > 0 {
@@ -543,6 +617,7 @@ impl Run {
             self.task = match op {
                 Op::Place(i) => {
                     let f = &p.furni[i];
+                    self.skippable = true;
                     let task = if f.is_trigger() {
                         let stage = self.staging.as_ref().ok_or("Missing staging area.")?;
                         let tile = stage.next_slot()?;
@@ -565,6 +640,13 @@ impl Run {
                         task.exclude(parking);
                         task
                     };
+                    if !self.uncertain.is_empty() && self.uncertain.contains(&task.destination()) {
+                        return Err(format!(
+                            "An earlier {} drop here is still unconfirmed.",
+                            f.class_name
+                        ));
+                    }
+                    self.skippable = false;
                     Task::Place(Box::new(task))
                 }
                 Op::Release(i) => {
@@ -593,6 +675,7 @@ impl Run {
                     )?))
                 }
                 Op::Save(kind, i) => {
+                    self.skippable = true;
                     let (row, class) = recipe.row(p, kind, i);
                     let id = self
                         .live
@@ -621,6 +704,7 @@ impl Run {
                         self.helper.as_ref(),
                     )?;
                     pose.exclude(parking);
+                    self.skippable = false;
                     Task::Write(Box::new(Write {
                         pose,
                         message,
@@ -641,9 +725,10 @@ impl Run {
         match (&mut self.task, op) {
             (Task::Place(t), Op::Place(i)) => {
                 let f = &p.furni[i];
-                let Some(id) = t
-                    .step(now)
-                    .map_err(|why| format!("{} • {why}", t.status()))?
+                let Some(id) = t.step(now).map_err(|why| {
+                    self.skippable = !f.is_trigger() || !t.sent();
+                    format!("{} • {why}", t.status())
+                })?
                 else {
                     return Ok(false);
                 };
@@ -651,12 +736,14 @@ impl Run {
                     return Err("A room ID was assigned twice. Stop the import.".into());
                 }
                 let find = |v: &&Value| v["furniId"].as_i64() == Some(i64::from(f.id));
+                self.skippable = true;
                 placement::apply_extras(
                     id,
                     &f.class_name,
                     p.ads.iter().find(find),
                     p.recolorables.iter().find(find),
                 )?;
+                self.skippable = false;
                 self.live.insert(f.id, id);
                 if f.is_trigger() {
                     self.staging
@@ -683,6 +770,7 @@ impl Run {
                         let message = format!("{} • {why}", w.label);
                         if matches!(w.ack, Ack::Finished) {
                             self.task = Task::Idle;
+                            self.skippable = true;
                             if self.stopping {
                                 return Ok(true);
                             }
@@ -695,6 +783,7 @@ impl Run {
                 }
             }
             (Task::Read(c), Op::Refresh) => {
+                self.skippable = true;
                 if let Some(why) = &c.error {
                     return Err(why.clone());
                 }
@@ -706,7 +795,8 @@ impl Run {
                     }
                     return Ok(false);
                 }
-                self.variables = recipe.resolve(p, &c.map)?;
+                recipe.resolve(p, &c.map, &mut self.variables, &self.skipped_variables)?;
+                self.skippable = false;
             }
             _ => return Err("Import step changed unexpectedly.".into()),
         }

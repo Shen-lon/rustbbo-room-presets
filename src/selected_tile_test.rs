@@ -30,6 +30,7 @@ fn selected_tile_matches_size_and_returns_to_its_original_height_without_pickup(
     let preset = json!({"furni":[{"id":1,"className":"lamp","rotation":0,
         "location":{"x":0,"y":0,"z":1.5}}]});
     c.when(|| Clipboard.read(), Some(preset.to_string()));
+    crate::import_tests::mock_preview(&mut c, &preset, (5, 5), 0.0);
     let home = Tile::from((1, 1));
     let dest = Tile::from((5, 5));
     c.when(|| Room.height(dest), Some(0.0));

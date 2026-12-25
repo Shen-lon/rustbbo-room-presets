@@ -17,6 +17,8 @@ pub(crate) struct Export {
     pub room: i32,
     pub layout: Layout,
     pub paused: Option<String>,
+    pub always_skip: bool,
+    pub skipped: usize,
     pub encoded: Option<Vec<u8>>,
     floor: Option<Tile>,
     lowest: Option<f32>,
@@ -34,6 +36,8 @@ impl Export {
             room,
             layout,
             paused: None,
+            always_skip: false,
+            skipped: 0,
             encoded: None,
             floor: Some(Tile { x, y }),
             lowest: None,
@@ -131,6 +135,31 @@ impl Export {
         } else {
             Ok(Step::Open(next.live))
         }
+    }
+
+    pub fn skip_summary(&self) -> String {
+        let suffix = if self.skipped == 1 { "" } else { "s" };
+        format!("{} WIRED configuration{suffix} skipped.", self.skipped)
+    }
+
+    pub fn can_skip(&self) -> bool {
+        self.paused.is_some()
+            && self.got_variables
+            && self.sent.is_some()
+            && self.layout.next().is_some()
+    }
+
+    pub fn skip(&mut self) -> Option<String> {
+        if !self.can_skip() {
+            return None;
+        }
+        // Keep the physical box and its preset ID for other selections.
+        // Only a matching decoded definition can contribute a settings row.
+        let reason = self.paused.take();
+        self.layout.completed += 1;
+        self.skipped += 1;
+        self.retry();
+        reason
     }
 
     pub fn retry(&mut self) {
