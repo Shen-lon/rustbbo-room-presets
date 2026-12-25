@@ -353,6 +353,11 @@ fn furniture_only_saves_without_network_and_keeps_old_files() {
             .click("Save whole room");
         c.wait(Duration::from_secs(2));
         assert_eq!(c.plugin().last, expected);
+        assert!(
+            c.plugin()
+                .status
+                .starts_with(&format!("Saved {expected} (1 item)."))
+        );
     }
     assert!(!c.did(|| Outgoing::WiredGetAllVariablesDiffs.send(0i32)));
     assert!(!c.did(|| Outgoing::Open.send(1)));

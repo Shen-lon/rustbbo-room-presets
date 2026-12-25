@@ -967,19 +967,12 @@ impl Import {
                 }
             }
             Stage::Preview | Stage::Check | Stage::Ready => {
-                let mut layout = match (self.cart.width, self.cart.height) {
+                let area = match (self.cart.width, self.cart.height) {
                     (1, 1) => "1 tile".to_owned(),
                     (w, h) => format!("{w} × {h} tiles"),
                 };
-                let items = self.cart.items.len();
-                layout.push_str(&format!(
-                    ", {items} item{}",
-                    if items == 1 { "" } else { "s" }
-                ));
-                if self.recipe.saves > 0 {
-                    layout.push_str(&format!(", {} WIRED", self.recipe.saves));
-                }
-                ui.text(layout).bold();
+                let contents = crate::contents(self.cart.items.len(), self.recipe.saves);
+                ui.text(format!("{area}, {contents}")).bold();
                 let mut summary = format!("{} from inventory", self.cart.own_count);
                 if self.cart.club_count > 0 {
                     summary.push_str(&format!(", {} from BC", self.cart.club_count));
@@ -994,15 +987,15 @@ impl Import {
                 }
                 if self.preset.outside_count() > 0 {
                     ui.text(format!(
-                        "Keeping {} outside links in this room.",
-                        self.preset.outside_count()
+                        "Keeping {} in this room.",
+                        crate::count(self.preset.outside_count(), "outside link")
                     ))
                     .small();
                 }
                 if self.recipe.first_count > 0 {
                     ui.text(format!(
-                        "{} variables and their add-ons go first.",
-                        self.recipe.variable_count
+                        "First, set up {} and any add-ons.",
+                        crate::count(self.recipe.variable_count, "variable")
                     ))
                     .small();
                 }
@@ -1092,11 +1085,9 @@ impl Import {
                     {
                         let at = self.anchor.expect("a checked location");
                         let mut confirm = format!(
-                            "Paste {} items at ({}, {}) with {} WIRED settings? Inventory {}, BC {}.{}",
-                            self.cart.items.len(),
+                            "Paste {contents} at ({}, {})? Inventory {}, BC {}.{}",
                             at.x,
                             at.y,
-                            self.recipe.saves,
                             self.cart.own_count,
                             self.cart.club_count,
                             if self.options.drop_spare {
@@ -1109,8 +1100,8 @@ impl Import {
                             && let Some(t) = stage.anchor()
                         {
                             confirm.push_str(&format!(
-                                " Park {} triggers on {} square(s) from ({}, {}) at Z {:.2} until setup finishes.",
-                                self.recipe.trigger_count, stage.tiles.len(), t.x, t.y, stage.height
+                                " Park {} on {} from ({}, {}) at height {:.2} until setup finishes.",
+                                crate::count(self.recipe.trigger_count, "trigger"), crate::count(stage.tiles.len(), "square"), t.x, t.y, stage.height
                             ));
                         }
                         if self.options.drop_spare
@@ -1120,8 +1111,8 @@ impl Import {
                         }
                         if self.preset.outside_count() > 0 {
                             confirm.push_str(&format!(
-                                " Reuse {} WIRED links to existing room items.",
-                                self.preset.outside_count()
+                                " Reuse {} to existing room items.",
+                                crate::count(self.preset.outside_count(), "WIRED link")
                             ));
                         }
                         confirm.push_str(

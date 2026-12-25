@@ -31,6 +31,18 @@ use export::{Export, Step};
 use plugins::prelude::*;
 use preset::{Details, Index};
 
+fn count(n: usize, noun: &str) -> String {
+    format!("{n} {noun}{}", if n == 1 { "" } else { "s" })
+}
+
+fn contents(items: usize, wired: usize) -> String {
+    let mut label = count(items, "item");
+    if wired > 0 {
+        label.push_str(&format!(", {wired} WIRED"));
+    }
+    label
+}
+
 enum Snapshot {
     Collected(Vec<Furni>, Option<Area>),
     Indexing(Box<Index>),
@@ -265,40 +277,39 @@ impl RoomPresets {
         self.library.invalidate();
         self.label.clear();
         let mut msg = format!(
-            "Saved {}. {} items, {} WIRED.",
+            "Saved {} ({}).",
             self.last,
-            layout.floor_count(),
-            layout.completed - job.skipped
+            contents(layout.floor_count(), layout.completed - job.skipped)
         );
         if job.skipped > 0 {
             msg.push(' ');
             msg.push_str(&job.skip_summary());
         }
         if layout.walls > 0 {
-            msg.push_str(&format!(" Skipped {} wall items.", layout.walls))
+            msg.push_str(&format!(" Skipped {}.", count(layout.walls, "wall item")))
         }
         if layout.saved_links > 0 {
             msg.push_str(&format!(
-                " {} outside links saved by ID.",
-                layout.saved_links
+                " Saved {} by ID.",
+                count(layout.saved_links, "outside link")
             ));
         }
         if layout.omitted_links > 0 {
             msg.push_str(&format!(
-                " {} links outside the floor selection skipped.",
-                layout.omitted_links
+                " Skipped {} outside the floor selection.",
+                count(layout.omitted_links, "link")
             ))
         }
         if layout.omitted_bindings > 0 {
             msg.push_str(&format!(
-                " {} snapshot bindings outside the selection skipped.",
-                layout.omitted_bindings
+                " Skipped {} outside the selection.",
+                count(layout.omitted_bindings, "snapshot binding")
             ));
         }
         if layout.missing_details > 0 {
             msg.push_str(&format!(
-                " {} items lack full state or color data. Re-enter with the plugin on for details.",
-                layout.missing_details
+                " Missing state or color data for {}. Re-enter with the plugin on for details.",
+                count(layout.missing_details, "item")
             ))
         }
         Chat.notice(format!("Saved {}.", self.last));
@@ -603,9 +614,9 @@ impl RoomPresets {
             let layout = &job.layout;
             let total = layout.boxes.len();
             let done = layout.completed;
-            ui.title(format!("{} floor items", layout.floor_count()));
+            ui.title(count(layout.floor_count(), "floor item"));
             ui.progress(
-                format!("{done} / {total} WIREDs"),
+                format!("{done} / {total} WIRED"),
                 done as f32 / total.max(1) as f32,
             );
             if job.paused.is_none() {

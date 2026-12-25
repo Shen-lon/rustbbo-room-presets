@@ -55,6 +55,9 @@ impl Area {
     }
 
     pub fn label(self) -> String {
+        if self.min == self.max {
+            return format!("1 tile at ({}, {})", self.min.x, self.min.y);
+        }
         format!(
             "{} × {} tiles   ({}, {}) to ({}, {})",
             self.width(),
