@@ -2,6 +2,10 @@
 
 By **-Shenlon**. Move a selection with a live preview, copy part or all of a room, or paste a saved layout with WIRED. Saves use G-Presets JSON.
 
+## TODO
+
+- [ ] Find out what causes the Builders' Club (BC) catalog to change and whether Building Tools can detect added, removed or updated items without opening every catalog page.
+
 ## Install
 
 Version 1.2.2 uses the plugin API from [Rustbbo 1.1.7](https://github.com/michyaraque/rustbbo/commit/15526b93e9202a13b0f01126b284fc34ca297044). Close Rustbbo, place `building-tools.plugin` in its `plugins` folder, and enable **Building Tools** under **Installed** after reviewing its permissions. Type `:build` to open the toolbox.
