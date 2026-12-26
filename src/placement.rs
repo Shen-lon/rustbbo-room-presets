@@ -685,14 +685,29 @@ impl Placement {
     }
 
     pub fn step(&mut self, now: Duration) -> Result<Option<i32>, String> {
-        let progress = self.advance(now);
+        self.batch_step(now, false)
+    }
+
+    // Transfer the original home, height and verified position together. A
+    // later item may have a different trigger exclusion or footprint.
+    pub fn resume_helper(&mut self, mut helper: Helper) {
+        helper.exclude(self.helper.as_ref().and_then(|h| h.excluded));
+        self.helper = Some(helper);
+    }
+
+    pub fn take_helper(&mut self) -> Option<Helper> {
+        self.helper.take().filter(|h| h.away)
+    }
+
+    pub fn batch_step(&mut self, now: Duration, keep_tile: bool) -> Result<Option<i32>, String> {
+        let progress = self.advance(now, keep_tile);
         if progress.is_err() {
             self.cancel()
         }
         progress
     }
 
-    fn advance(&mut self, now: Duration) -> Result<Option<i32>, String> {
+    fn advance(&mut self, now: Duration, keep_tile: bool) -> Result<Option<i32>, String> {
         if !self.sent {
             if !self.using_helper {
                 let top = Room
@@ -788,7 +803,8 @@ impl Placement {
             }
             return Ok(None);
         };
-        if let Some(h) = &mut self.helper
+        if !keep_tile
+            && let Some(h) = &mut self.helper
             && !h.restore(now)?
         {
             return Ok(None);

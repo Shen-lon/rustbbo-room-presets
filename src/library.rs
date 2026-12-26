@@ -110,13 +110,8 @@ impl Library {
             *files = names();
         }
         ui.separator();
-        ui.toggle("Keep outside links", &mut self.keep_links);
-        ui.text(if self.keep_links {
-            "WIRED can still target furniture outside the copied area in the same room."
-        } else {
-            "Only link furniture in this copy. Use this when pasting in another room."
-        })
-        .small();
+        ui.toggle("Keep outside links", &mut self.keep_links)
+            .tip("Keep WIRED links to furniture outside the copy in the same room.");
         selected
     }
 }

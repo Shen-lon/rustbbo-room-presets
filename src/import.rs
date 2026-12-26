@@ -1072,13 +1072,6 @@ impl Import {
         } else if let Some(at) = self.anchor {
             ui.text(format!("Starting tile ({}, {})", at.x, at.y))
                 .bold();
-            if self.stage == Stage::Ready
-                && self.picker == Picking::None
-                && self.staging.is_none()
-                && self.helper.is_none()
-            {
-                ui.text("Click another tile to reposition.").small();
-            }
         } else {
             ui.text("Starting tile").bold();
         }
@@ -1101,7 +1094,7 @@ impl Import {
         }
         let ghosts = preview::use_ghosts(&self.preset.furni);
         ui.row(|ui| {
-            if ui.button("Preview here").clicked() {
+            if self.anchor.is_none() && ui.button("Preview here").clicked() {
                 let result = preview::tile(&self.coords[0], &self.coords[1])
                     .and_then(|tile| self.request_origin(tile));
                 if let Err(why) = result {
@@ -1136,19 +1129,15 @@ impl Import {
                     self.repaint(*style);
                 }
                 ui.row(|ui| {
-                    ui.toggle("Flat preview", &mut self.flat_ghosts);
+                    ui.toggle("Flat preview", &mut self.flat_ghosts)
+                        .tip("Use the current stack height");
                     ui.enabled(!self.flat_ghosts && style.paint().is_some(), |ui| {
                         ui.toggle("Show heights", &mut self.show_heights);
                     });
                 });
             }
-            if self.flat_ghosts {
-                ui.text("Flat preview uses the current stack height.")
-                    .small();
-            }
         } else {
-            ui.text("Tile preview for large layouts. The outline shows the full area.")
-                .small();
+            ui.text("Large layout. Showing the footprint only.").small();
         }
         if self.stage == Stage::Check {
             ui.text("Checking floor…").small();
@@ -1306,20 +1295,12 @@ impl Import {
                 }
                 ui.text(summary).small();
                 if self.cart.club_count > 0 && club.remaining().is_none() {
-                    ui.text("BC will check your allowance as you paste.")
-                        .small();
+                    ui.text("BC allowance unconfirmed.").small();
                 }
                 if self.preset.outside_count() > 0 {
                     ui.text(format!(
                         "Keeping {} in this room.",
                         crate::count(self.preset.outside_count(), "outside link")
-                    ))
-                    .small();
-                }
-                if self.recipe.first_count > 0 {
-                    ui.text(format!(
-                        "First, set up {} and any add-ons.",
-                        crate::count(self.recipe.variable_count, "variable")
                     ))
                     .small();
                 }
@@ -1330,13 +1311,13 @@ impl Import {
                         if self.picker == Picking::Helper {
                             ui.text("Select stack tile").bold();
                             ui.text(format!(
-                                "Click your {} tile outside the layout.",
+                                "Choose {} outside the layout.",
                                 self.options.stack_label()
                             ))
                             .small();
                         } else if self.picker != Picking::Area {
                             ui.row(|ui| {
-                                if ui.button("Select stack tile").clicked() {
+                                if ui.link("Change stack tile").clicked() {
                                     self.pick(Picking::Helper)
                                 }
                                 if let Some(t) = self.parking {

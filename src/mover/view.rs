@@ -114,7 +114,6 @@ impl Mover {
 
     fn select(&mut self, ui: &mut Ui) {
         if self.quick {
-            ui.title("Quick move");
             ui.text(match self.mode {
                 Mode::Area(None) => "Click the first corner.",
                 Mode::Area(Some(_)) => "Click the opposite corner.",
@@ -123,15 +122,23 @@ impl Mover {
             })
             .bold()
             .color(INK);
-            ui.text("Click a destination to pin the preview.").small();
             ui.row(|ui| {
-                if ui.button("Select a group").clicked() {
+                for (name, kind) in [
+                    ("Item", Quick::Item),
+                    ("Stack", Quick::Stack),
+                    ("Area", Quick::Area),
+                ] {
+                    if ui.button(name).clicked() {
+                        self.quick(kind);
+                    }
+                }
+                if ui.button("Multi-select").clicked() {
                     self.edit_selection(false);
                 }
-                if ui.link("Cancel move").clicked() {
-                    self.cancel();
-                }
             });
+            if ui.link("Cancel move").clicked() {
+                self.cancel();
+            }
             return;
         }
         ui.title("Move furniture");
@@ -165,11 +172,7 @@ impl Mover {
         .small();
         ui.separator();
         let n = self.selected.len();
-        if n == 0 {
-            ui.text("Nothing selected").bold();
-            ui.text(format!("You can combine selections, up to {LIMIT} pieces."))
-                .small();
-        } else {
+        if n > 0 {
             ui.text(format!("{} selected", crate::count(n, "item")))
                 .bold();
             let f = self.selected.values().next().unwrap();
@@ -208,8 +211,10 @@ impl Mover {
         ));
         let before = self.offset;
         ui.row(|ui| {
-            ui.toggle("Use stacker", &mut self.offset.stack);
-            ui.toggle("Flatten", &mut self.offset.flat);
+            ui.toggle("Use stacker", &mut self.offset.stack)
+                .tip("Set Z in steps of 0.01");
+            ui.toggle("Flatten", &mut self.offset.flat)
+                .tip("Align pieces at one height");
         });
         if self.offset.stack {
             if !before.stack {
@@ -236,7 +241,7 @@ impl Mover {
             Mode::Axis(0, ..) => "Moving along X. Click a tile to set the preview.",
             Mode::Axis(1, ..) => "Moving along Y. Click a tile to set the preview.",
             Mode::Axis(..) => "Move up or down the room. Click to set Z.",
-            _ => "Use arrow keys for X and Y, or click an axis in the room.",
+            _ => "Click a tile or use the arrow keys.",
         })
         .small();
         for (i, axis) in AXES.iter().enumerate() {
@@ -312,21 +317,11 @@ impl Mover {
                 count - GHOSTS
             ))
             .small();
-        } else {
-            ui.text("Purple marks the original positions.")
-                .small()
-                .color(Color::rgb(104, 65, 147));
         }
-        ui.text(match (self.offset.stack, self.offset.flat) {
-            (true, true) => "All items use the lowest selected height plus Z.",
-            (true, false) => "Use + / - or Page Up / Down for 0.01 height steps.",
-            (false, true) => "Only items that can land at the same height will move.",
-            (false, false) if !self.terrain.known() => {
-                "Estimated stacking. Re-enter for the room's blocked tiles."
-            }
-            _ => "Natural stacking estimates heights. Use a stacker to set Z.",
-        })
-        .small();
+        if !self.offset.stack && !self.terrain.known() {
+            ui.text("Estimated stacking. Re-enter to check blocked tiles.")
+                .small();
+        }
         ui.row(|ui| {
             let can = valid
                 && count > 0

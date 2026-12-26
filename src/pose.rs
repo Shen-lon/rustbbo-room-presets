@@ -272,6 +272,34 @@ impl Pose {
     }
 
     pub fn step(&mut self, now: Duration) -> Result<bool, String> {
+        self.advance(now, false)
+    }
+
+    // Only consecutive one-way trigger releases may share the tile.
+    // A snapshot must always restore it before sending its WIRED save.
+    pub fn release_step(
+        &mut self,
+        now: Duration,
+        working: &mut Option<Helper>,
+        more: bool,
+    ) -> Result<bool, String> {
+        debug_assert!(self.release);
+        if let Some(mut helper) = working.take() {
+            helper.exclude(Some(self.entries[0].original.tile));
+            self.helper = Some(helper);
+            self.helper_active = true;
+        }
+        if !self.advance(now, more)? {
+            return Ok(false);
+        }
+        if more && self.helper_active {
+            *working = self.helper.take();
+            self.helper_active = false;
+        }
+        Ok(true)
+    }
+
+    fn advance(&mut self, now: Duration, keep_tile: bool) -> Result<bool, String> {
         if self.settle.is_some_and(|t| now < t) {
             return Ok(false);
         }
@@ -378,7 +406,8 @@ impl Pose {
             self.index += 1;
             self.seen.clear();
         }
-        if self.helper_active
+        if !keep_tile
+            && self.helper_active
             && let Some(h) = self.helper.as_mut()
         {
             if !h.restore(now)? {

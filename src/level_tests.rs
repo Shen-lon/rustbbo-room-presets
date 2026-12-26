@@ -130,6 +130,44 @@ fn shared_trigger_stack_uses_one_fixed_level_until_the_last_save() {
 }
 
 #[test]
+fn consecutive_trigger_releases_use_the_same_tile_after_the_last_save() {
+    let (mut c, mut pair) = park_pair(LEVEL);
+    let id = FurniId::from(501);
+    let home = (7, 2);
+    let mut tile = Furniture.with_id(id).unwrap();
+    for dest in [ORIGIN, SECOND] {
+        c.when(|| Room.height(dest), Some(0.65));
+    }
+    c.forget();
+    success(&mut c);
+    for (i, dest) in [ORIGIN, SECOND].into_iter().enumerate() {
+        let f = &mut pair[i];
+        assert!(c.did(|| Furniture.move_to(id, dest, Direction::North)));
+        assert!(!c.did(|| Furniture.move_to(id, home, Direction::North)));
+        assert!(!c.did(|| Furniture.move_to(f.id, dest, Direction::North)));
+        tile.tile = Some(dest.into());
+        c.when(|| Furniture.with_id(id), Some(tile.clone()));
+        c.wait(TICK);
+        assert!(c.did(|| Furniture.move_to(f.id, dest, Direction::North)));
+        f.tile = Some(dest.into());
+        f.height = 0.;
+        c.when(|| Furniture.with_id(f.id), Some(f.clone()));
+        c.happens(FurniMoved {
+            furni: f.clone(),
+            from: Some(PARK.into()),
+        });
+        stack(&mut c, &pair[i + 1..]);
+        c.wait(TICK);
+    }
+    assert!(c.did(|| Furniture.move_to(id, home, Direction::North)));
+    assert_eq!(moves(&c), 5);
+    tile.tile = Some(home.into());
+    c.when(|| Furniture.with_id(id), Some(tile));
+    c.wait(TICK);
+    assert!(c.open(RoomPresets::PANEL).shows("Paste complete"));
+}
+
+#[test]
 fn higher_trigger_pauses_before_saving_and_retry_does_not_drop_it_again() {
     let (mut c, mut pair) = park_pair(LEVEL + 0.65);
     let story = c.open(RoomPresets::PANEL).story();

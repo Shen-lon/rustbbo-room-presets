@@ -4,16 +4,21 @@ const PANEL: plugins::windows::Opener = RoomPresets::PANEL;
 const SECOND: Duration = Duration::from_secs(1);
 
 #[test]
-fn toolbox_opens_filters_settings_and_clipboard_directly() {
+fn compact_toolbox_shows_three_actions_and_only_offers_last_copy_when_available() {
     let mut c = room(lamp(), &["lamp"]);
     c.command(":build");
-    c.open(RoomPresets::TOOLBOX).click("Class filter");
+    let story = c.open(RoomPresets::TOOLBOX).story();
+    assert_eq!(story.matches("button \"").count(), 3, "{story}");
+    assert!(!story.contains("Last copy"));
+    c.open(RoomPresets::TOOLBOX).click("Move");
+    c.open(RoomPresets::MOVE_WINDOW)
+        .click("Multi-select")
+        .click("Filter by class");
     assert!(c.open(RoomPresets::MOVE_WINDOW).shows("Pick to include"));
     c.command(":build");
-    c.open(RoomPresets::TOOLBOX).click("Settings");
-    assert!(c.open(PANEL).shows("Furniture"));
-    c.command(":build");
-    c.open(RoomPresets::TOOLBOX).click("From clipboard");
+    c.open(RoomPresets::TOOLBOX).click("Paste");
+    assert!(c.open(PANEL).tab("Settings").shows("Furniture"));
+    c.open(PANEL).tab("Paste").click("From clipboard");
     c.wait(Duration::from_secs(3));
     assert!(c.open(PANEL).shows("Paste preview"));
     no_live_changes(&c);
@@ -35,7 +40,8 @@ fn duplicate_picks_the_source_once_preserves_the_name_and_opens_preview() {
         );
         c.open(PANEL).tab("Copy").write("Save name", "Keep me");
         c.command(":build");
-        c.open(RoomPresets::TOOLBOX).click(action);
+        c.open(RoomPresets::TOOLBOX).click("Copy");
+        c.open(PANEL).click(action);
         assert!(c.click_tile((7, 8)).is_cancelled());
         if area {
             assert!(c.plugin().snapshot.is_none());
@@ -55,7 +61,8 @@ fn duplicate_picks_the_source_once_preserves_the_name_and_opens_preview() {
         assert!(c.click_tile((5, 5)).is_cancelled());
         c.wait(SECOND);
         assert!(c.open(PANEL).shows("Starting tile (5, 5)"));
-        c.command(":lastcopy");
+        c.command(":build");
+        c.open(RoomPresets::TOOLBOX).click("Last copy");
         c.wait(SECOND);
         assert!(!c.open(PANEL).shows("Paste here"));
         no_live_changes(&c);

@@ -13,7 +13,7 @@ fn quick_item_moves_only_after_the_button_and_standard_move_still_confirms() {
         preview(&mut c, &f, (4, 4), 0.);
         if quick {
             c.command(":build");
-            c.open(RoomPresets::TOOLBOX).click("Item");
+            c.open(RoomPresets::TOOLBOX).click("Move");
             c.open(RoomPresets::MOVE_WINDOW).story();
         } else {
             start(&mut c);
@@ -44,7 +44,8 @@ fn quick_area_confirms_groups_and_pins_after_both_corners() {
     preview(&mut c, &items[0], (4, 4), 0.);
     preview(&mut c, &items[1], (4, 5), 0.);
     c.command(":build");
-    c.open(RoomPresets::TOOLBOX).click("Area");
+    c.open(RoomPresets::TOOLBOX).click("Move");
+    c.open(RoomPresets::MOVE_WINDOW).click("Area");
     c.open(RoomPresets::MOVE_WINDOW).story();
     c.click_tile((3, 4));
     assert!(matches!(c.plugin().mover.mode, Mode::Area(Some(_))));
@@ -551,7 +552,7 @@ fn toolbox_opens_independent_windows_and_preserves_a_copy_name() {
         .click("Select area")
         .click("All tools");
     assert!(c.plugin().picker.is_some());
-    c.open(RoomPresets::TOOLBOX).click("Multi-select");
+    c.open(RoomPresets::TOOLBOX).click("Move");
     assert!(c.is_open(RoomPresets::MOVE_WINDOW));
     assert!(!c.is_open(RoomPresets::PANEL));
     assert!(c.plugin().picker.is_none());

@@ -88,8 +88,6 @@ impl RoomPresets {
             _ => "Click the opposite corner.",
         })
         .bold();
-        ui.text("A paste preview opens automatically. No file is saved.")
-            .small();
         ui.button("Cancel selection").clicked()
     }
 }

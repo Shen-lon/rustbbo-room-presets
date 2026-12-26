@@ -724,6 +724,120 @@ fn all_six_stack_tile_sizes_use_the_corresponding_item() {
 }
 
 #[test]
+fn paste_reuses_the_tile_across_heights_and_positions_and_returns_once() {
+    let panel = RoomPresets::PANEL;
+    let tick = Duration::from_secs(1);
+    for stop in [false, true] {
+        let preset = json!({"furni":[
+            {"id":1,"className":"lamp","location":{"x":0,"y":0,"z":1}},
+            {"id":2,"className":"lamp","location":{"x":0,"y":0,"z":1.5}},
+            {"id":3,"className":"lamp","location":{"x":1,"y":0,"z":2}}
+        ]});
+        let mut c = room(preset, &["lamp", "lamp", "lamp"]);
+        let home = (1, 1);
+        let a = (3, 4);
+        let b = (4, 4);
+        let mut tile = Furni {
+            id: 77.into(),
+            tile: Some(home.into()),
+            owner_id: 42,
+            height: 0.25,
+            class: owned(-7, "tile_stackmagic").class,
+            ..Default::default()
+        };
+        let id = tile.id;
+        c.when(|| Furniture.with_id(id), Some(tile.clone()));
+        for at in [a, b] {
+            c.when(|| Room.height(at), Some(0.));
+        }
+        c.open(panel)
+            .tab("Settings")
+            .pick("Stacking", "Use a stack tile in the room")
+            .tab("Copy");
+        load(&mut c);
+        c.click_tile(a);
+        c.wait(tick);
+        c.happens(Click::new(
+            Target::Furni(tile.clone()),
+            Some(home.into()),
+            Held::default(),
+        ));
+        c.open(panel).click("Paste here");
+        c.wait(tick);
+        for (i, (dest, cm)) in [(a, 100), (a, 150), (b, 200)].into_iter().enumerate() {
+            let strip = i as i32 - 3;
+            if tile.tile != Some(dest.into()) {
+                assert!(
+                    c.did(|| Furniture.move_to(id, dest, Direction::North)),
+                    "{}",
+                    c.open(panel).story()
+                );
+                tile.tile = Some(dest.into());
+                c.when(|| Furniture.with_id(id), Some(tile.clone()));
+                c.wait(tick);
+            }
+            assert!(!c.did(|| Furniture.move_to(id, home, Direction::North)));
+            assert!(c.did(|| Outgoing::SetCustomStackingHeight.send((77i32, cm))));
+            assert!(!c.did(|| Inventory.place_at(strip, dest)));
+            tile.height = cm as f32 / 100.;
+            c.when(|| Furniture.with_id(id), Some(tile.clone()));
+            c.wait(tick);
+            assert!(
+                c.did(|| Inventory.place_at(strip, dest)),
+                "{}",
+                c.open(panel).story()
+            );
+            let f = Furni {
+                id: (100 + i as i32).into(),
+                tile: Some(dest.into()),
+                height: tile.height,
+                owner_id: 42,
+                class: owned(strip, "lamp").class,
+                ..Default::default()
+            };
+            c.when(|| Furniture.with_id(f.id), Some(f.clone()));
+            c.happens(FurniAdded { furni: f });
+            c.happens(FurniGone {
+                furni: owned(strip, "lamp"),
+            });
+            if stop {
+                // Stop during the handoff, before the next task is created.
+                c.wait(Duration::from_millis(200));
+                assert!(!c.did(|| Furniture.move_to(id, home, Direction::North)));
+                c.open(panel).click("Stop pasting");
+                break;
+            }
+            c.wait(tick);
+        }
+        assert!(c.did(|| Furniture.move_to(id, home, Direction::North)));
+        tile.tile = Some(home.into());
+        c.when(|| Furniture.with_id(id), Some(tile.clone()));
+        c.wait(tick);
+        assert!(c.did(|| Outgoing::SetCustomStackingHeight.send((77i32, 25i32))));
+        tile.height = 0.25;
+        c.when(|| Furniture.with_id(id), Some(tile));
+        c.wait(tick);
+        assert!(c.open(panel).shows(if stop {
+            "Paste stopped"
+        } else {
+            "Paste complete"
+        }));
+        assert_eq!(
+            c.done()
+                .iter()
+                .filter(|s| s.contains("Furniture.move_to"))
+                .count(),
+            if stop { 2 } else { 3 }
+        );
+        assert_eq!(
+            c.done().iter().filter(|s| s.contains("place_at")).count(),
+            if stop { 1 } else { 3 }
+        );
+        assert!(!c.did(|| Furniture.pick_up(id)));
+    }
+}
+
+#[test]
 fn spare_uses_a_separate_inventory_id_and_is_returned() {
     let mut c = room(lamp(), &["lamp", "tile_stackmagic2"]);
     mock_preview(&mut c, &lamp(), (5, 5), 0.0);
@@ -990,7 +1104,7 @@ fn unconfirmed_paste_releases_its_ghosts_and_clicks_when_switching_to_move() {
     load(&mut c);
     c.command(":build");
     assert!(c.plugin().importing.is_some());
-    c.open(RoomPresets::TOOLBOX).click("Multi-select");
+    c.open(RoomPresets::TOOLBOX).click("Move");
     assert!(c.did(|| GhostId(905).remove()));
     assert!(!c.is_open(RoomPresets::PANEL));
     assert!(c.plugin().importing.is_none());

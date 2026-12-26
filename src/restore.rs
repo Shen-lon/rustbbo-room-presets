@@ -35,9 +35,7 @@ pub(crate) struct Recipe {
     pub snapshot_tiles: Vec<Tile>,
     setup_tiles: BTreeSet<Tile>,
     names: Variables,
-    pub first_count: usize,
     pub saves: usize,
-    pub variable_count: usize,
     pub trigger_count: usize,
     pub needs_support: bool,
 }
@@ -45,9 +43,7 @@ pub(crate) struct Recipe {
 impl Recipe {
     pub fn new(p: &mut Preset, plan: Plan) -> Result<Self, String> {
         let mut r = Recipe {
-            first_count: plan.first_saves.len(),
             saves: plan.first_saves.len() + plan.last_saves.len(),
-            variable_count: p.wired.variables.len(),
             trigger_count: plan.triggers.len(),
             needs_support: plan.needs_support,
             ..Default::default()
@@ -329,6 +325,9 @@ pub(crate) struct Run {
     pub origin: Tile,
     pub base: f32,
     pub helper: Option<Furni>,
+    // The active task owns the tile while moving it. Between consecutive
+    // operations we keep the same helper, including its original home.
+    working: Option<placement::Helper>,
     staging: Option<Staging>,
     check_triggers: bool,
     live: Ids,
@@ -353,6 +352,7 @@ impl Run {
             origin,
             base,
             helper,
+            working: None,
             staging,
             check_triggers: false,
             live: Ids::new(),
@@ -476,6 +476,9 @@ impl Run {
     }
 
     pub fn cancel(&mut self) -> bool {
+        if let Some(mut helper) = self.working.take() {
+            helper.cancel();
+        }
         match &mut self.task {
             Task::Write(w) if !self.stopping => {
                 self.stopping = true;
@@ -561,6 +564,18 @@ impl Run {
         // Only individual operations opt in. Safety checks, in-flight saves,
         // snapshot recovery and trigger movement can never be skipped.
         self.skippable = false;
+        let now = Clock.open_for();
+        // A failed task can be skipped before it takes the previous tile.
+        // Never let that bypass cleanup at the end of a placement batch.
+        if !matches!(recipe.steps.get(self.cursor), Some(Op::Place(_)))
+            && !matches!(recipe.steps.get(self.cursor), Some(Op::Release(_)) if self.skipped == 0)
+            && let Some(helper) = &mut self.working
+        {
+            if !helper.restore(now)? {
+                return Ok(false);
+            }
+            self.working = None;
+        }
         let Some(&op) = recipe.steps.get(self.cursor) else {
             return Ok(true);
         };
@@ -568,7 +583,7 @@ impl Run {
             // An incomplete layout must never be activated.
             return Ok(true);
         }
-        let now = Clock.open_for();
+        let next = recipe.steps.get(self.cursor + 1);
         let parking = self.staging.as_ref().and_then(Staging::anchor);
         if recipe.trigger_count > 0 {
             let stage = self
@@ -599,7 +614,11 @@ impl Run {
                     Op::Release(_) | Op::Save(..) => true,
                     Op::Refresh => false,
                 };
-                stage.check(verify)?;
+                if self.working.is_some() && matches!(op, Op::Place(_)) {
+                    stage.preparing(self.helper.as_ref().map(|f| f.id))?;
+                } else {
+                    stage.check(verify)?;
+                }
             } else if matches!((&self.task, op), (Task::Place(t), Op::Place(i)) if !t.sent() && p.furni[i].is_trigger())
             {
                 stage.preparing(self.helper.as_ref().map(|f| f.id))?;
@@ -612,7 +631,7 @@ impl Run {
                 Op::Place(i) => {
                     let f = &p.furni[i];
                     self.skippable = true;
-                    let task = if f.is_trigger() {
+                    let mut task = if f.is_trigger() {
                         let stage = self.staging.as_ref().ok_or("Missing staging area.")?;
                         let tile = stage.next_slot()?;
                         let mut parked = f.clone();
@@ -639,6 +658,9 @@ impl Run {
                             "An earlier {} drop here is still unconfirmed.",
                             f.class_name
                         ));
+                    }
+                    if let Some(helper) = self.working.take() {
+                        task.resume_helper(helper);
                     }
                     self.skippable = false;
                     Task::Place(Box::new(task))
@@ -719,7 +741,8 @@ impl Run {
         match (&mut self.task, op) {
             (Task::Place(t), Op::Place(i)) => {
                 let f = &p.furni[i];
-                let Some(id) = t.step(now).map_err(|why| {
+                let more = matches!(next, Some(Op::Place(_)));
+                let Some(id) = t.batch_step(now, more).map_err(|why| {
                     self.skippable = !f.is_trigger() || !t.sent();
                     format!("{}. {why}", t.status())
                 })?
@@ -736,7 +759,8 @@ impl Run {
                     &f.class_name,
                     p.ads.iter().find(find),
                     p.recolorables.iter().find(find),
-                )?;
+                )
+                .inspect_err(|_| t.cancel())?;
                 self.skippable = false;
                 self.live.insert(f.id, id);
                 if f.is_trigger() {
@@ -745,10 +769,16 @@ impl Run {
                         .ok_or("Missing staging area.")?
                         .confirm(id, Direction::ALL[f.rotation as usize])?;
                 }
+                if more {
+                    self.working = t.take_helper();
+                }
             }
             (Task::Release(pose), Op::Release(i)) => {
                 let id = self.live[&p.furni[i].id];
-                if !pose.step(now).map_err(|e| format!("Trigger {id}. {e}"))? {
+                if !pose
+                    .release_step(now, &mut self.working, matches!(next, Some(Op::Release(_))))
+                    .map_err(|e| format!("Trigger {id}. {e}"))?
+                {
                     return Ok(false);
                 }
                 self.staging

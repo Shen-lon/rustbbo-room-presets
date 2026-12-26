@@ -4,26 +4,18 @@ By **-Shenlon**. Move a selection with a live preview, copy part or all of a roo
 
 ## Install
 
-Version 1.2.0 uses the plugin API from [Rustbbo 1.1.7](https://github.com/michyaraque/rustbbo/commit/15526b93e9202a13b0f01126b284fc34ca297044). Close Rustbbo, place `building-tools.plugin` in its `plugins` folder, and enable **Building Tools** under **Installed** after reviewing its permissions. Type `:build` to open the toolbox.
+Version 1.2.1 uses the plugin API from [Rustbbo 1.1.7](https://github.com/michyaraque/rustbbo/commit/15526b93e9202a13b0f01126b284fc34ca297044). Close Rustbbo, place `building-tools.plugin` in its `plugins` folder, and enable **Building Tools** under **Installed** after reviewing its permissions. Type `:build` to open the toolbox.
 
 If you already have Building Tools, replace only `building-tools.plugin`. Your saves and settings stay in place.
 
 ## Toolbox
 
-| From `:build` | What to click |
-| --- | --- |
-| Duplicate tile | Pick the source stack, pick a destination, then **Paste here** |
-| Duplicate area | Pick two corners, pick a destination, then **Paste here** |
-| Move one item | **Item**, the furniture, a destination, then **Move here** |
-| Move a stack or area | **Stack** or **Area**, the selection, a destination, then **Move here** and confirm groups |
-| Last copy | Pick a destination and click **Paste here** |
+- **Copy** saves a room or selection. **Duplicate tile** and **Duplicate area** open a temporary paste preview and preserve the name you were typing. For direct access, use `:dupetile` or `:dupearea`.
+- **Paste** opens your saves and **From clipboard**. The **Settings** tab is available from Copy or Paste.
+- **Move** starts in single-item mode. Click an item to preview its destination, or choose **Stack**, **Area** or **Multi-select**. Find **Filter by class** in Multi-select or type `:move` to open that mode directly.
+- **Last copy** appears when you have a copy to paste. You can also use `:lastcopy`.
 
-Duplicate opens a temporary copy in the paste preview. It preserves any name you were typing. If a WIRED setting was skipped, review the copy before pasting. Some layouts also need a trigger area or stack tile. Only a quick move of one unblocked item without a stacker skips the confirmation dialog. You still have to press **Move here**.
-
-- **Copy** and **Paste** open the **Copy & Paste** window with its own Settings tab. Use `:copy` or `:paste` to go straight to the tab you want.
-- **Multi-select** opens the separate **Furniture Mover** window. Use **Class filter** to start with the include and exclude fields open. Type `:move` to open the mover directly.
-- **From clipboard** previews copied JSON. **Settings** opens the Copy & Paste preferences.
-- **All tools** or `:build` reopens the small toolbox. Opening it leaves your selection alone. Switching to a different tool clears an unfinished preview and restores hidden furniture. The toolbox shows a progress button while a confirmed job is running.
+A quick move of one unblocked item without a stacker starts when you press **Move here**. Group moves and moves with a stacker ask for confirmation. **All tools** or `:build` reopens the toolbox without clearing a preview. While a confirmed job runs, the toolbox opens its progress view.
 
 
 ## Upgrading from Copy-Pasting
@@ -94,6 +86,8 @@ The save list shows JSON files in `plugins/building-tools.data/`. The client rea
 The optional `outside` field on a WIRED row records the room ID, original selection slots, furniture IDs and classes. The standard `items` and `secondItems` lists use only local IDs. Other G-Presets readers may ignore the extension. Building Tools checks the room, ID and class before placement and checks each outside link again before saving WIRED. It leaves external furniture in place and omits its snapshot poses. Area files contain the original IDs even if you turn outside links off during paste.
 
 ## Settings
+
+During a paste, consecutive placements share one stack tile. It changes height in place or moves directly to the next position. The tile returns to its starting position and height at the end of the batch, including before WIRED configuration. Consecutive trigger releases share it again after setup. If you stop a paste, check the tile and any items already placed.
 
 - **Furniture source** lets you use your inventory, Builders' Club (BC), or prefer one and fall back to the other. **Inventory only** skips BC entirely.
 - **Drop a spare** is the default for new installations. Select a stack tile size from 1 × 1 to 8 × 8. The plugin borrows or places a spare from the chosen source and picks it up after use. If a spare is missing, choose a room tile or skip the tile just for this paste when the layout allows it.
