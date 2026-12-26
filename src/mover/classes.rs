@@ -7,6 +7,7 @@ use plugins::prelude::*;
 pub(super) struct Classes {
     include: String,
     exclude: String,
+    editing: bool,
     pub(super) expanded: bool,
     pub(super) pick: Option<bool>,
 }
@@ -24,6 +25,51 @@ fn matches(input: &str, code: &str) -> bool {
             .is_some_and(|p| p.eq_ignore_ascii_case(prefix)),
         None => s.eq_ignore_ascii_case(code),
     })
+}
+
+// Class codes, including the *N colour suffix, are what Rustbbo uses to
+// render the same miniatures as its furniture list. A prefix has no icon.
+fn icons(ui: &mut Ui, input: &mut String) -> bool {
+    let mut seen = std::collections::BTreeSet::new();
+    let codes: Vec<_> = names(input)
+        .filter(|s| seen.insert(s.to_ascii_lowercase()))
+        .collect();
+    if codes.is_empty() {
+        return false;
+    }
+    let mut remove = None;
+    let mut draw = |ui: &mut Ui| {
+        ui.row(|ui| {
+            for &code in &codes {
+                let clicked = ui.id(code, |ui| {
+                    let tip = format!("{code} - Click to remove");
+                    if code.ends_with('*') {
+                        ui.link(code).tip(tip).clicked()
+                    } else {
+                        ui.furni_icon(code.to_ascii_lowercase()).tip(tip).clicked()
+                    }
+                });
+                if clicked {
+                    remove = Some(code);
+                }
+            }
+        });
+    };
+    if codes.len() > 6 {
+        ui.list(90, draw);
+    } else {
+        draw(ui);
+    }
+    if let Some(remove) = remove {
+        *input = codes
+            .iter()
+            .copied()
+            .filter(|code| !code.eq_ignore_ascii_case(remove))
+            .collect::<Vec<_>>()
+            .join(", ");
+        return true;
+    }
+    false
 }
 
 impl Classes {
@@ -138,37 +184,58 @@ impl Mover {
             return;
         }
         ui.title("Class filter");
-        ui.text("Separate names with commas. Use wf_* for all WIRED. Exclusions win.")
-            .small();
-        let include = ui
-            .input("Include", &mut self.classes.include)
-            .placeholder("All classes")
-            .longest(500)
-            .changed();
-        let exclude = ui
-            .input("Exclude", &mut self.classes.exclude)
-            .placeholder("None")
-            .longest(500)
-            .changed();
-        if include || exclude {
+        let mut changed = false;
+        if self.classes.editing {
+            changed |= ui
+                .input("Include", &mut self.classes.include)
+                .placeholder("All classes")
+                .longest(500)
+                .changed();
+            changed |= ui
+                .input("Exclude", &mut self.classes.exclude)
+                .placeholder("None")
+                .longest(500)
+                .changed();
+        } else {
+            ui.grid(2, |ui| {
+                for (include, label) in [(true, "Pick to include"), (false, "Pick to exclude")] {
+                    ui.id(include, |ui| {
+                        ui.column(|ui| {
+                            let picking = self.classes.pick == Some(include);
+                            if ui
+                                .button(if picking { "Stop picking" } else { label })
+                                .clicked()
+                            {
+                                self.classes.pick = (!picking).then_some(include);
+                            }
+                            let list = if include {
+                                &mut self.classes.include
+                            } else {
+                                &mut self.classes.exclude
+                            };
+                            changed |= icons(ui, list);
+                        })
+                    });
+                }
+            });
+        }
+        if changed {
             self.classes.pick = None;
             self.refilter();
         }
         ui.row(|ui| {
-            if self.picking_class() {
-                if ui.button("Stop picking").clicked() {
-                    self.classes.pick = None;
-                }
-            } else {
-                if ui.button("Pick to include").clicked() {
-                    self.classes.pick = Some(true);
-                }
-                if ui.button("Pick to exclude").clicked() {
-                    self.classes.pick = Some(false);
-                }
+            if ui
+                .link(if self.classes.editing {
+                    "Show icons"
+                } else {
+                    "Edit names"
+                })
+                .tip("Comma-separated class names or prefixes like wf_*")
+                .clicked()
+            {
+                self.classes.editing = !self.classes.editing;
+                self.classes.pick = None;
             }
-        });
-        ui.row(|ui| {
             if self.classes.active() && ui.link("Clear filters").clicked() {
                 self.classes = Classes {
                     expanded: true,
@@ -185,6 +252,7 @@ impl Mover {
             }
             if ui.link("Hide filter").clicked() {
                 self.classes.expanded = false;
+                self.classes.editing = false;
                 self.classes.pick = None;
             }
         });

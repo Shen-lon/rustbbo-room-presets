@@ -5,6 +5,30 @@ use plugins::testing::Client;
 const TICK: Duration = Duration::from_millis(220);
 
 #[test]
+fn toolbox_move_opens_multi_select_and_keeps_each_pick_until_preview() {
+    let items = [lamp(1, 3, 4, 0.), lamp(2, 3, 5, 0.)];
+    let mut c = room(&items);
+    c.command(":build");
+    c.open(RoomPresets::TOOLBOX).click("Move");
+    let window = RoomPresets::MOVE_WINDOW;
+    let story = c.open(window).story();
+    assert!(
+        story.contains("Filter by class") && !story.contains("button \"Multi-select\""),
+        "{story}"
+    );
+    for f in &items {
+        pick(&mut c, f);
+    }
+    assert_eq!(c.plugin().mover.selected.len(), 2);
+    assert_eq!(c.plugin().mover.mode, Mode::Items);
+    c.command(":build");
+    c.open(RoomPresets::TOOLBOX).click("Move");
+    assert_eq!(c.plugin().mover.selected.len(), 2);
+    assert!(c.plugin().mover.ghosts.is_empty());
+    assert!(c.open(window).shows("Adjust position"));
+}
+
+#[test]
 fn quick_item_moves_only_after_the_button_and_standard_move_still_confirms() {
     for quick in [true, false] {
         let f = lamp(1, 3, 4, 0.);
@@ -12,8 +36,7 @@ fn quick_item_moves_only_after_the_button_and_standard_move_still_confirms() {
         c.happens(map());
         preview(&mut c, &f, (4, 4), 0.);
         if quick {
-            c.command(":build");
-            c.open(RoomPresets::TOOLBOX).click("Move");
+            c.command(":quickmove");
             c.open(RoomPresets::MOVE_WINDOW).story();
         } else {
             start(&mut c);
@@ -43,8 +66,7 @@ fn quick_area_confirms_groups_and_pins_after_both_corners() {
     c.happens(map());
     preview(&mut c, &items[0], (4, 4), 0.);
     preview(&mut c, &items[1], (4, 5), 0.);
-    c.command(":build");
-    c.open(RoomPresets::TOOLBOX).click("Move");
+    c.command(":quickmove");
     c.open(RoomPresets::MOVE_WINDOW).click("Area");
     c.open(RoomPresets::MOVE_WINDOW).story();
     c.click_tile((3, 4));
@@ -123,7 +145,7 @@ fn pick(c: &mut Client<RoomPresets>, f: &Furni) {
 }
 fn start(c: &mut Client<RoomPresets>) {
     c.command(":move");
-    assert!(c.open(RoomPresets::MOVE_WINDOW).shows("Move furniture"));
+    assert!(c.open(RoomPresets::MOVE_WINDOW).shows("Multi-select"));
 }
 fn preview(c: &mut Client<RoomPresets>, f: &Furni, t: (i32, i32), height: f32) {
     let ghost = f
@@ -565,7 +587,7 @@ fn toolbox_opens_independent_windows_and_preserves_a_copy_name() {
     c.command(":copy");
     assert!(c.open(RoomPresets::PANEL).shows("Save name"));
     assert_eq!(c.plugin().label, "Lobby");
-    assert!(!c.open(RoomPresets::PANEL).shows("Move furniture"));
+    assert!(!c.open(RoomPresets::PANEL).shows("Multi-select"));
 }
 
 #[test]
@@ -946,6 +968,7 @@ fn include_and_exclude_can_refine_an_existing_area_without_losing_the_group() {
     assert_eq!(c.plugin().mover.selected.len(), 3);
     c.open(RoomPresets::MOVE_WINDOW)
         .click("Filter by class")
+        .click("Edit names")
         .write("Include", "WF_*, chair_norja*3")
         .write("Exclude", "wf_trg_*");
     assert_eq!(c.plugin().mover.selected.len(), 1);
@@ -954,6 +977,13 @@ fn include_and_exclude_can_refine_an_existing_area_without_losing_the_group() {
     c.open(RoomPresets::MOVE_WINDOW)
         .write("Include", "chair_norja*4");
     assert!(c.plugin().mover.selected.contains_key(&d.id));
+    let story = c.open(RoomPresets::MOVE_WINDOW).click("Show icons").story();
+    assert!(
+        story.contains("furni \"chair_norja*4\"") && story.contains("link \"wf_trg_*\""),
+        "{story}"
+    );
+    c.open(RoomPresets::MOVE_WINDOW).click("chair_norja*4");
+    assert_eq!(c.plugin().mover.selected.len(), 2);
     c.open(RoomPresets::MOVE_WINDOW).click("Clear filters");
     assert_eq!(c.plugin().mover.selected.len(), 3);
     assert_eq!(painted(&mut c).len(), 3);
@@ -973,14 +1003,20 @@ fn picking_classes_from_room_items_does_not_select_them() {
     assert!(c.plugin().mover.selected.is_empty());
     c.open(RoomPresets::MOVE_WINDOW).click("Pick to exclude");
     pick(&mut c, &b);
+    let story = c.open(RoomPresets::MOVE_WINDOW).story();
+    assert!(
+        story.contains("furni \"lamp\"") && story.contains("furni \"table\""),
+        "{story}"
+    );
+    assert!(!story.contains("input \"Include\"") && !story.contains("input \"Exclude\""));
     pick(&mut c, &b);
     assert!(c.plugin().mover.selected.is_empty());
     c.open(RoomPresets::MOVE_WINDOW).click("Stack");
     c.click_tile((3, 3));
     assert_eq!(c.plugin().mover.selected.len(), 1);
     assert!(c.plugin().mover.selected.contains_key(&a.id));
-    c.open(RoomPresets::MOVE_WINDOW).write("Include", "");
+    c.open(RoomPresets::MOVE_WINDOW).click("lamp");
     assert_eq!(c.plugin().mover.selected.len(), 1);
-    c.open(RoomPresets::MOVE_WINDOW).click("Clear filters");
+    c.open(RoomPresets::MOVE_WINDOW).click("table");
     assert_eq!(c.plugin().mover.selected.len(), 2);
 }

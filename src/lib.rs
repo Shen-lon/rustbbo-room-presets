@@ -95,6 +95,22 @@ struct RoomPresets {
 }
 
 impl RoomPresets {
+    fn open_mover(&mut self, quick: bool) {
+        Self::TOOLBOX.close();
+        if self.layout_running() {
+            Chat.notice("Finish the current copy or paste first.");
+            Self::PANEL.open();
+            return;
+        }
+        self.picker = None;
+        self.clear_paste_preview();
+        self.library.requested = None;
+        self.next_tab = None;
+        Self::PANEL.close();
+        self.mover.open(quick);
+        Self::MOVE_WINDOW.open();
+    }
+
     fn style_changed(&mut self) {
         if let Some(job) = &mut self.importing {
             job.repaint(self.ghost_style);
@@ -723,18 +739,13 @@ impl RoomPresets {
     /// Select and move furniture with a local preview.
     #[command("move")]
     fn move_command(&mut self) {
-        Self::TOOLBOX.close();
-        if self.layout_running() {
-            Chat.notice("Finish the current copy or paste first.");
-            Self::PANEL.open();
-            return;
-        }
-        self.picker = None;
-        self.clear_paste_preview();
-        self.library.requested = None;
-        self.next_tab = None;
-        Self::PANEL.close();
-        Self::MOVE_WINDOW.open();
+        self.open_mover(false);
+    }
+
+    /// Preview after picking a single item, stack or area.
+    #[command("quickmove")]
+    fn quick_move(&mut self) {
+        self.open_mover(true);
     }
 
     /// Choose a building tool.
@@ -783,13 +794,10 @@ impl RoomPresets {
             }
             if ui
                 .button("Move")
-                .tip("Move an item, stack or group")
+                .tip("Select items, stacks or areas")
                 .clicked()
             {
                 self.move_command();
-                if !self.mover.capturing() {
-                    self.mover.quick(mover::Quick::Item);
-                }
             }
         });
         if !self.latest.is_empty()

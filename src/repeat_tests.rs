@@ -11,9 +11,7 @@ fn compact_toolbox_shows_three_actions_and_only_offers_last_copy_when_available(
     assert_eq!(story.matches("button \"").count(), 3, "{story}");
     assert!(!story.contains("Last copy"));
     c.open(RoomPresets::TOOLBOX).click("Move");
-    c.open(RoomPresets::MOVE_WINDOW)
-        .click("Multi-select")
-        .click("Filter by class");
+    c.open(RoomPresets::MOVE_WINDOW).click("Filter by class");
     assert!(c.open(RoomPresets::MOVE_WINDOW).shows("Pick to include"));
     c.command(":build");
     c.open(RoomPresets::TOOLBOX).click("Paste");

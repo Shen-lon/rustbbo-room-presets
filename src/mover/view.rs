@@ -141,7 +141,7 @@ impl Mover {
             }
             return;
         }
-        ui.title("Move furniture");
+        ui.title("Multi-select");
         ui.grid(3, |ui| {
             for (label, mode) in [
                 ("Items", Mode::Items),
@@ -155,8 +155,12 @@ impl Mover {
                 }
             }
         });
-        ui.text(if self.picking_class() {
-            "Click furniture in the room to copy its class name."
+        ui.text(if let Some(include) = self.classes.pick {
+            if include {
+                "Click an item to include its type."
+            } else {
+                "Click an item to exclude its type."
+            }
         } else {
             match self.mode {
                 Mode::Stack => "Click a tile to select the entire stack.",

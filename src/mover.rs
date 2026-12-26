@@ -81,7 +81,22 @@ pub(crate) struct Mover {
 }
 
 impl Mover {
-    pub fn quick(&mut self, kind: Quick) {
+    pub fn open(&mut self, quick: bool) {
+        // Reopening the window must not lose a selection or an active preview.
+        if self.running() || self.mode.preview() || !self.candidates.is_empty() {
+            return;
+        }
+        if quick {
+            self.quick(Quick::Item);
+        } else if self.quick || self.mode == Mode::Idle {
+            self.quick = false;
+            self.mode = Mode::Items;
+            self.message.clear();
+            self.seen = Some(Clock.open_for());
+        }
+    }
+
+    fn quick(&mut self, kind: Quick) {
         if self.running() {
             return;
         }

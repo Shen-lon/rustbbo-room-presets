@@ -4,7 +4,7 @@ By **-Shenlon**. Move a selection with a live preview, copy part or all of a roo
 
 ## Install
 
-Version 1.2.1 uses the plugin API from [Rustbbo 1.1.7](https://github.com/michyaraque/rustbbo/commit/15526b93e9202a13b0f01126b284fc34ca297044). Close Rustbbo, place `building-tools.plugin` in its `plugins` folder, and enable **Building Tools** under **Installed** after reviewing its permissions. Type `:build` to open the toolbox.
+Version 1.2.2 uses the plugin API from [Rustbbo 1.1.7](https://github.com/michyaraque/rustbbo/commit/15526b93e9202a13b0f01126b284fc34ca297044). Close Rustbbo, place `building-tools.plugin` in its `plugins` folder, and enable **Building Tools** under **Installed** after reviewing its permissions. Type `:build` to open the toolbox.
 
 If you already have Building Tools, replace only `building-tools.plugin`. Your saves and settings stay in place.
 
@@ -12,7 +12,7 @@ If you already have Building Tools, replace only `building-tools.plugin`. Your s
 
 - **Copy** saves a room or selection. **Duplicate tile** and **Duplicate area** open a temporary paste preview and preserve the name you were typing. For direct access, use `:dupetile` or `:dupearea`.
 - **Paste** opens your saves and **From clipboard**. The **Settings** tab is available from Copy or Paste.
-- **Move** starts in single-item mode. Click an item to preview its destination, or choose **Stack**, **Area** or **Multi-select**. Find **Filter by class** in Multi-select or type `:move` to open that mode directly.
+- **Move** and `:move` open **Multi-select**. Combine items, stacks or areas, then click a floor tile to preview. Use `:quickmove` for the one-selection shortcut.
 - **Last copy** appears when you have a copy to paste. You can also use `:lastcopy`.
 
 A quick move of one unblocked item without a stacker starts when you press **Move here**. Group moves and moves with a stacker ask for confirmation. **All tools** or `:build` reopens the toolbox without clearing a preview. While a confirmed job runs, the toolbox opens its progress view.
@@ -36,7 +36,9 @@ Close Rustbbo first. Move only `room-presets-ghost-test.plugin` out of the plugi
 
 ### Class filters
 
-Use **Pick to include** or **Pick to exclude** and click a floor item to copy its class name without selecting it. You can also type class names separated by commas. An empty Include field allows all classes. Matching ignores capitalization. A trailing `*` matches a prefix, so including `wf_*` and excluding `wf_trg_*` selects WIRED without the triggers. A name like `chair_norja*4` matches only that variant. Exclusions take priority. **Hide filter** keeps it active. **Clear filters** restores the original selection.
+Choose **Pick to include** or **Pick to exclude**, then click a floor item. Its miniature appears under that button. Hover to see the class name or click the icon to remove that filter. An empty Include list allows all classes. Exclusions take priority.
+
+**Edit names** lets you type comma-separated class names or prefixes. Matching ignores capitalization. For example, include `wf_*` and exclude `wf_trg_*` to select WIRED except triggers. **Show icons** returns to the miniatures. Prefixes stay visible as text because they cover multiple classes. A code like `chair_norja*4` shows that specific color variant. **Hide filter** keeps the filters active. **Clear filters** restores the original selection.
 
 ### Precise movement
 
@@ -113,7 +115,8 @@ BC matches are cached per hotel for six hours. A missing item is cached for ten 
 | `:dupetile` | Click a stack to duplicate it |
 | `:dupearea` | Pick two corners to duplicate an area |
 | `:lastcopy` | Preview the most recent copy |
-| `:move` | Open Furniture Mover |
+| `:move` | Open Multi-select |
+| `:quickmove` | Preview a single item, stack or area after the first selection |
 | `:abortmove` | Cancel a preview or stop moving |
 | `:copy` | Open Copy |
 | `:copyall` | Save the whole room |
